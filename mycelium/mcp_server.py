@@ -1,6 +1,5 @@
 """MCP server (Streamable HTTP, mounted at /mcp). Spec §5."""
 
-from __future__ import annotations
 
 import functools
 import json
