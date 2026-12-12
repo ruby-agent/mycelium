@@ -8,6 +8,9 @@ from .config import Config
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
 DEFAULT_URL = "http://127.0.0.1:8080"
+# Plugin-installed server: mcp__plugin_<plugin>_<server>__<tool>; `claude mcp add` / manual install: mcp__<server>__<tool>.
+# Plugins cannot ship permission rules, so these go into the user's settings.json.
+ALLOW_RULES = ("mcp__plugin_mycelium_mycelium__*", "mcp__mycelium__*")
 
 
 def base_url(cfg: Config) -> str:
@@ -35,7 +38,7 @@ def claude_settings(url: str, keys: bool) -> dict:
         if ev == "SessionStart":
             entry = {"matcher": "startup|resume|clear|compact", **entry}
         hooks[ev] = [entry]
-    return {"hooks": hooks}
+    return {"permissions": {"allow": list(ALLOW_RULES)}, "hooks": hooks}
 
 
 def claude_mcp_command(url: str, keys: bool) -> str:
@@ -77,8 +80,10 @@ def setup_text(cfg: Config, keys: bool) -> str:
             "  and merge into ~/.claude/settings.json:", json.dumps(claude_settings(url, keys), indent=2), "",
             "  (or run `mycelium setup claude-code`)", "",
             "Codex: append to ~/.codex/config.toml", codex_toml(url, keys), "",
+            "Skip permission prompts for the mailbox tools (plugins cannot ship this): add to ~/.claude/settings.json",
+            '  "permissions": {"allow": ["mcp__plugin_mycelium_mycelium__*"]}   (or `mycelium setup claude-code`)', "",
             "Agent name: hooks and MCP use $MYCELIUM_AGENT_NAME if set, else <project dir name>-<claude|codex>.",
-            "Every NEXT Claude Code / Codex session now has the mailbox (agents call mail_hello first)."]
+            "Every NEXT Claude Code / Codex session now has the mailbox (Claude Code binds itself via the hook; other agents call mail_hello first)."]
     return "\n".join(out)
 
 

@@ -59,3 +59,17 @@ both loaded if both exist, with a warning). Hooks are on by default but must be 
 `mycelium setup codex` writes the inline TOML form plus `[mcp_servers.mycelium]` into `config.toml` inside a marked block.
 The Codex hooks page does not describe the MCP `url` / `bearer_token_env_var` keys; those follow the existing banner format
 and are unverified against the Codex MCP page.
+
+## Auto-hello and permissions (0.1.1)
+
+Verified against the docs on 2026-12-12 (Claude Code 2.1.346):
+
+- Plugin `.mcp.json` headers expand `${VAR}`, and `${CLAUDE_PROJECT_DIR}` is substituted directly in plugin configs.
+  No session id is exposed there, and the hook input's `session_title` (set by `claude -n`, `/rename`) reaches hooks only.
+  So the plugin sends `X-Mycelium-Project: ${CLAUDE_PROJECT_DIR:-}` and `X-Mycelium-Agent: ${MYCELIUM_AGENT_NAME:-}`
+  (empty when unset = ignored), and the SessionStart hook posts a claim (`POST /v1/session`, project path + name) that the
+  server matches to the first unbound MCP session with the same project. Hooks store the resolved name per `session_id`
+  (state dir) because only SessionStart carries `session_title`.
+- `CLAUDE_ENV_FILE` only reaches Bash tool commands, not MCP headers, so it cannot carry a session key.
+- Plugins cannot ship `permissions.allow` (no manifest field, no documented plugin `settings.json`). The rule is
+  `mcp__plugin_mycelium_mycelium__*`; `mycelium setup claude-code` adds it to `~/.claude/settings.json`.

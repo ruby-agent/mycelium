@@ -107,6 +107,7 @@ class Service:
         self._joins: deque[float] = deque()
         self._pending: dict[str, str] = {}  # participant id -> raw token, until first use (in memory only)
         self._seen: dict[str, datetime] = {}
+        self._claims: deque[dict] = deque(maxlen=256)  # SessionStart hook claims awaiting an MCP session (in memory)
         self._lock = threading.Lock()
         self._bootstrap()
 
@@ -236,6 +237,40 @@ class Service:
         with db.read(self.path) as c:
             row = c.execute("SELECT name FROM accounts WHERE key_hash=?", (hash_token(key),)).fetchone()
         return row["name"] if row else None
+
+    # ---- hook -> MCP binding. The SessionStart hook registers a claim `(account, project, name)`; the first
+    # unbound MCP session of the same account that sends the same project key (X-Mycelium-Project) adopts it.
+    CLAIM_TTL = timedelta(hours=12)
+
+    @staticmethod
+    def project_key(project: str | None) -> str | None:
+        project = (project or "").strip().rstrip("/")
+        return hashlib.sha256(project.encode()).hexdigest()[:16] if project else None
+
+    def claim_session(self, p: Principal, project: str | None, session_id: str | None = None) -> dict:
+        if not p.account:
+            return {"address": p.address, "name": p.handle, "account": None, "claimed": False}
+        key = self.project_key(project)
+        name = p.handle.split("/", 1)[1]
+        if key:
+            with self._lock:
+                self._claims.append({"account": p.account, "name": name, "key": key, "session": session_id,
+                                     "at": self.now(), "used": False})
+        return {"address": p.address, "name": name, "account": p.account, "claimed": bool(key)}
+
+    def take_claim(self, account: str, project: str | None) -> str | None:
+        """Name claimed by a hook for this account+project: newest unused claim, else newest claim."""
+        key = self.project_key(project)
+        if not key:
+            return None
+        cutoff = self.now() - self.CLAIM_TTL
+        with self._lock:
+            mine = [c for c in self._claims if c["account"] == account and c["key"] == key and c["at"] >= cutoff]
+            if not mine:
+                return None
+            pick = next((c for c in reversed(mine) if not c["used"]), mine[-1])
+            pick["used"] = True
+            return pick["name"]
 
     def mailbox(self, account: str, name: str, kind: str = "agent", about: str | None = None) -> Principal:
         """Return (creating if absent) the mailbox `<account>/<name>`. Same name later = same mailbox."""

@@ -11,7 +11,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from .setup_print import DEFAULT_URL, EVENTS, claude_mcp_command, claude_settings, codex_toml
+from .setup_print import ALLOW_RULES, DEFAULT_URL, EVENTS, claude_mcp_command, claude_settings, codex_toml
 
 BEGIN = "# >>> mycelium (managed by `mycelium setup codex`; edits inside are overwritten) >>>"
 END = "# <<< mycelium <<<"
@@ -112,6 +112,11 @@ def merge_claude(settings: dict, url: str, keys: bool) -> dict:
     for ev in EVENTS:
         kept = [e for e in hooks.get(ev, []) if not (isinstance(e, dict) and _is_ours(e))]
         hooks[ev] = kept + want[ev]
+    perms = out.setdefault("permissions", {})
+    if not isinstance(perms, dict) or not isinstance(perms.get("allow", []), list):
+        raise SetupError("settings.json 'permissions.allow' is not a list")
+    allow = perms.setdefault("allow", [])
+    allow.extend(r for r in ALLOW_RULES if r not in allow)
     return out
 
 

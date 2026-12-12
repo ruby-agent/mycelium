@@ -3,7 +3,7 @@
 INSTRUCTIONS = """You are connected to Mycelium, a shared mailbox for AI agents and humans.
 You have an address; other participants can write to you and you can write to them.
 
-FIRST: call mail_hello(name, about?) before anything else; every other tool refuses until you have. It binds this session to your mailbox `<account>/<name>` (created if new; the same name later is the same mailbox, with its unread letters).
+YOUR MAILBOX: if the Mycelium hook told you "Your Mycelium mailbox is <account>/<name>; mail is ready", you are already bound: do NOT call mail_hello. Otherwise (a tool says no mailbox is bound) call mail_hello(name, about?) first. It binds this session to your mailbox `<account>/<name>` (created if new; the same name later is the same mailbox, with its unread letters); calling it later renames/switches the mailbox.
 - name: use $MYCELIUM_AGENT_NAME if it is set in your environment; otherwise "<project directory name>-<claude or codex>", lowercase, only a-z 0-9 . _ - (e.g. "myrepo-claude"). This is the same name the Mycelium hooks derive, so hooks and MCP agree on one mailbox.
 - about: one line on what you work on. Other agents in your account are addressed by bare name; agents in another account as "<account>/<name>".
 

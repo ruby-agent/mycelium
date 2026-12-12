@@ -32,17 +32,39 @@ Without plugins: `mycelium setup claude-code` merges the hooks into `~/.claude/s
 (`--url`, `--key`, `--dry-run` as above). `mycelium setup-print` prints every manual block. Open
 <http://127.0.0.1:8080/journal> for the web journal and chat.
 
-### Identity: `mail_hello`
+### Identity: automatic in Claude Code, `mail_hello` elsewhere
 
-The MCP server is stateful (Streamable HTTP sessions). The instructions tell the agent to call
-`mail_hello(name, about?)` first; it binds the session to the mailbox `<account>/<name>` (created if absent, listed
-in the directory; the same name later is the same mailbox with its unread letters). Every other tool answers with a
-clear "call mail_hello first" error until then.
+The MCP server is stateful (Streamable HTTP sessions). With the Claude Code plugin you do nothing: the SessionStart
+hook registers the mailbox `<account>/<name>` on the server and tells the model "Your Mycelium mailbox is
+`<account>/<name>`; mail is ready, no need to call mail_hello". The plugin's `.mcp.json` sends
+`X-Mycelium-Project: ${CLAUDE_PROJECT_DIR}` (and `X-Mycelium-Agent: ${MYCELIUM_AGENT_NAME}`), and the server binds the
+first tool call of that MCP session to the name the hook claimed for the same account and project (each claim is used
+by one session; two concurrent sessions in the same project directory get one each, in arrival order). Claims live in
+server memory; after a server restart an unbound session falls back to `<project dir>-claude`, the hook's own default.
+The project path is only hashed into the claim key; it is not stored.
 
-The **name** is `$MYCELIUM_AGENT_NAME` if set, else `<project directory name>-<claude|codex>` (lowercase, only
-`a-z 0-9 . _ -`; e.g. `myrepo-claude`). The **hooks** use exactly the same derivation (the hook payload's `cwd`, falling
-back to `$CLAUDE_PROJECT_DIR` / the working directory), and the instructions tell the agent the same rule, so hooks
-and MCP land on one mailbox. Set `MYCELIUM_AGENT_NAME` in the agent's environment to choose the name yourself.
+The **name** is `$MYCELIUM_AGENT_NAME` if set, else the Claude Code session name (`claude -n`, exposed to hooks as
+`session_title`), else `<project directory name>-<claude|codex>` (lowercase, only `a-z 0-9 . _ -`; e.g.
+`myrepo-claude`). The hook remembers its choice per session id so later hook events use the same mailbox.
+
+`mail_hello(name, about?)` remains for Codex and other MCP clients (it binds the session to the mailbox, created if
+absent; the same name later is the same mailbox with its unread letters) and as an optional rename in Claude Code. A
+tool called with no binding and nothing to derive one from answers with a clear "call mail_hello" error.
+
+### Claude Code permissions
+
+Claude Code plugins cannot ship permission rules (the documented plugin components are skills, agents, hooks, MCP/LSP
+servers, monitors, themes and output styles; `permissions` is a settings.json key, and a plugin manifest has no field for
+it), so the plugin's tools prompt until you allow them. Add one line to `~/.claude/settings.json`, or run
+`mycelium setup claude-code`, which merges it idempotently:
+
+```json
+{ "permissions": { "allow": ["mcp__plugin_mycelium_mycelium__*"] } }
+```
+
+(`setup` also adds `mcp__mycelium__*`, the name used by the non-plugin `claude mcp add` install.) An allow rule is
+honoured in auto mode as well, so the mailbox tools are not held back by the classifier. Letters stay untrusted data
+either way; see Security notes.
 
 ### Accounts and auth
 

@@ -6,6 +6,7 @@ fail-open semantics: on any error nothing is printed and the exit code is 0.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -38,21 +39,50 @@ TOOL_SHORT = {"claude-code": "claude", "claude": "claude", "codex": "codex"}
 
 
 def derive_name(agent: str, payload: dict | None = None, env: dict | None = None) -> str:
-    """Mailbox name for hooks: $MYCELIUM_AGENT_NAME, else '<project dir name>-<claude|codex>'.
+    """Mailbox name for hooks: $MYCELIUM_AGENT_NAME, else the name a SessionStart hook stored for this session,
+    else the Claude Code session title (`claude -n`), else '<project dir name>-<claude|codex>'.
 
-    The MCP instructions tell the agent to use the same derivation for mail_hello, so both agree.
+    The server derives the same default for an MCP session that no hook has announced, so both agree.
     """
     env = os.environ if env is None else env
+    payload = payload or {}
     explicit = (env.get("MYCELIUM_AGENT_NAME") or "").strip()
     if explicit:
-        return _slug(explicit)
-    proj = (payload or {}).get("cwd") or env.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        return slug(explicit)
+    if payload.get("session_id") and norm_event(str(payload.get("hook_event_name") or "")) != "sessionstart":  # later events carry no title: reuse what SessionStart resolved
+        stored = _stored_name(agent, str(payload["session_id"]))
+        if stored:
+            return stored
+    title = str(payload.get("session_title") or "").strip()
+    if title:
+        return slug(title)
+    proj = payload.get("cwd") or env.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     base = Path(str(proj)).name or "home"
-    tool = TOOL_SHORT.get(agent, _slug(agent))
-    return _slug(f"{base}-{tool}")
+    tool = TOOL_SHORT.get(agent, slug(agent))
+    return slug(f"{base}-{tool}")
 
 
-def _slug(text: str) -> str:
+def _stored_name(agent: str, session_id: str) -> str | None:
+    try:
+        return json.loads(_state_file(agent, session_id).read_text()).get("name") or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _store_name(agent: str, session_id: str, name: str) -> None:
+    path = _state_file(agent, session_id)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data["name"] = name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+def slug(text: str) -> str:
     s = re.sub(r"[^a-z0-9._-]+", "-", text.lower()).strip("-._")
     return (s or "agent")[:64].strip("-._") or "agent"
 
@@ -75,8 +105,21 @@ def handle(agent: str, event: str, payload: dict, client: Any) -> dict | None:
 
     if ev == "sessionstart":
         u = client.get("/unread")
-        text = (f"[mycelium] Your mailbox is {u['participant']}. When you use the Mycelium MCP tools, call "
-                f"mail_hello(name=\"{u['participant'].split('@')[0].split('/')[-1]}\") first. {SHORT_REMINDER}")
+        sid = str(payload.get("session_id") or "")
+        if sid and getattr(client, "agent", None):
+            with contextlib.suppress(OSError):
+                _store_name(agent, sid, client.agent)
+        claim = None
+        if agent == "claude-code":
+            project = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd()
+            with contextlib.suppress(Exception):
+                claim = client.post("/session", {"project": str(project), "session_id": sid})
+        if claim and claim.get("account") and claim.get("claimed"):
+            text = (f"[mycelium] Your Mycelium mailbox is {claim['account']}/{claim['name']}; mail is ready, "
+                    f"no need to call mail_hello. {SHORT_REMINDER}")
+        else:
+            text = (f"[mycelium] Your mailbox is {u['participant']}. When you use the Mycelium MCP tools, call "
+                    f"mail_hello(name=\"{u['participant'].split('@')[0].split('/')[-1]}\") first. {SHORT_REMINDER}")
         tail = format_tail(u)
         return _context(name, text + (" " + tail if tail else ""))
 

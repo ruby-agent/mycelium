@@ -45,7 +45,10 @@ def test_plugin_mcp_json():
     assert srv["type"] == "http"
     assert srv["url"] == "${MYCELIUM_URL:-http://127.0.0.1:8080}/mcp"
     # unset key expands to an empty token, which the server treats as "no key" in local mode
-    assert srv["headers"] == {"Authorization": "Bearer ${MYCELIUM_KEY:-}"}
+    assert srv["headers"] == {"Authorization": "Bearer ${MYCELIUM_KEY:-}",
+                              "X-Mycelium-Agent": "${MYCELIUM_AGENT_NAME:-}",   # explicit name pins the mailbox
+                              "X-Mycelium-Project": "${CLAUDE_PROJECT_DIR:-}"}  # lets the server match the hook's claim
+    assert load(PLUGIN / ".claude-plugin" / "plugin.json")["version"] == "0.1.1"
 
 
 def test_plugin_hooks_json():
@@ -150,6 +153,7 @@ def test_setup_claude_code_merge_idempotent(home, capsys):
     assert s["theme"] == "dark" and set(s["hooks"]) == set(EVENTS)
     assert len(s["hooks"]["Stop"]) == 2 and s["hooks"]["Stop"][0]["hooks"][0]["command"] == "mine"
     assert s["hooks"]["SessionStart"][0]["hooks"][0]["command"] == "mycelium hook claude-code SessionStart"
+    assert s["permissions"]["allow"] == ["mcp__plugin_mycelium_mycelium__*", "mcp__mycelium__*"]
     assert load(next(cfg.parent.glob("settings.json.bak-*"))) == original
     after = cfg.read_text()
     assert cli.main(["setup", "claude-code"]) == 0
@@ -158,6 +162,18 @@ def test_setup_claude_code_merge_idempotent(home, capsys):
     assert "claude mcp add --scope user --transport http mycelium http://127.0.0.1:8080/mcp" in out  # no claude on PATH
     assert cli.main(["setup", "claude-code", "--url", "http://h:1"]) == 0
     assert len(load(cfg)["hooks"]["Stop"]) == 2
+
+
+def test_setup_claude_code_keeps_existing_permissions(home):
+    cfg = home / ".claude" / "settings.json"
+    cfg.parent.mkdir()
+    cfg.write_text(json.dumps({"permissions": {"allow": ["Bash(ls)", "mcp__mycelium__*"], "deny": ["Read(.env)"]}}))
+    assert cli.main(["setup", "claude-code"]) == 0
+    perms = load(cfg)["permissions"]
+    assert perms["deny"] == ["Read(.env)"]
+    assert perms["allow"] == ["Bash(ls)", "mcp__mycelium__*", "mcp__plugin_mycelium_mycelium__*"]  # no duplicates
+    cfg.write_text(json.dumps({"permissions": {"allow": "nope"}}))
+    assert cli.main(["setup", "claude-code"]) == 1
 
 
 def test_setup_claude_code_dry_run_and_bad_json(home, capsys):

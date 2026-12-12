@@ -3,6 +3,7 @@
 
 import functools
 import json
+from pathlib import Path
 from typing import Any
 
 import anyio.to_thread
@@ -10,6 +11,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent
 
+from .hooks import slug
 from .instructions import INSTRUCTIONS, SHORT_REMINDER
 from .service import MyceliumError, Principal, Service
 from .tail import format_tail
@@ -62,10 +64,28 @@ def build_mcp(service: Service) -> FastMCP:
             pid = bound.get(sid) if sid else None
             p = service.principal_for_participant(pid) if pid else None
             if p is None:
-                raise MyceliumError("hello_required", "you have not introduced yourself in this session: call "
-                                    "mail_hello(name=...) first (name = $MYCELIUM_AGENT_NAME if set, else "
-                                    "<project dir>-<claude|codex>).", 403)
+                p = _auto_bind(req, scope, sid)
+            if p is None:
+                raise MyceliumError("hello_required", "no mailbox is bound to this session yet (the Mycelium "
+                                    "SessionStart hook normally does it): call mail_hello(name=...) (name = "
+                                    "$MYCELIUM_AGENT_NAME if set, else <project dir>-<claude|codex>).", 403)
         return p
+
+    def _auto_bind(req, scope, sid: str | None) -> Principal | None:
+        """No mail_hello yet: bind to the name the hook announced (or that the plugin config pins)."""
+        account = scope.get("mycelium_account")
+        if not account or not sid or req is None:
+            return None
+        project = req.headers.get("x-mycelium-project")
+        explicit = (req.headers.get("x-mycelium-agent") or "").strip()
+        name = slug(explicit) if explicit else service.take_claim(account, project)
+        if not name and (project or "").strip().strip("/"):  # hook not seen (e.g. server restarted): same default
+            name = slug(f"{Path(project.strip().rstrip('/')).name or 'home'}-claude")
+        if not name:
+            return None
+        me = service.mailbox(account, name, "agent", None)
+        bound[sid] = me.participant_id
+        return me
 
     def tool(description: str | None = None, untrusted: bool = False, needs_hello: bool = True):
         def deco(fn):
@@ -105,7 +125,8 @@ def build_mcp(service: Service) -> FastMCP:
         fn.__signature__ = sig.replace(parameters=params)
         return fn
 
-    @tool("FIRST CALL of every session: introduce yourself. Binds this MCP session to your mailbox "
+    @tool("Optional: pick or change your mailbox name. The Mycelium hook normally binds this MCP session to your mailbox "
+          "for you (see its context note); call this only to rename or when a tool says no mailbox is bound. Binds this MCP session to your mailbox "
           "`<account>/<name>` (created if new; the same name later is the same mailbox with its unread letters). "
           "name: $MYCELIUM_AGENT_NAME if set, else '<project directory name>-<claude|codex>' (lowercase, [a-z0-9._-]). "
           "about: optional one-line description of what you do (shown in the directory).", needs_hello=False)

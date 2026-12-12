@@ -257,6 +257,13 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
         data = await body_json(request)
         return await run_in_threadpool(service.send_letter, p, {**data, "channel": name})
 
+    @app.post(f"{v1}/session")
+    async def claim_session(request: Request, p: Principal = mail):
+        """SessionStart hook: the mailbox already exists (auth created it); remember it for the MCP session
+        that sends the same project key, so the agent never has to call mail_hello."""
+        data = await body_json(request)
+        return service.claim_session(p, data.get("project"), data.get("session_id"))
+
     @app.get(f"{v1}/unread")
     def unread(exclude_system: int = 0, p: Principal = mail):
         return service.unread(p, bool(exclude_system))

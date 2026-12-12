@@ -4,7 +4,9 @@
       "type": "http",
       "url": "${MYCELIUM_URL:-http://127.0.0.1:8080}/mcp",
       "headers": {
-        "Authorization": "Bearer ${MYCELIUM_KEY:-}"
+        "Authorization": "Bearer ${MYCELIUM_KEY:-}",
+        "X-Mycelium-Agent": "${MYCELIUM_AGENT_NAME:-}",
+        "X-Mycelium-Project": "${CLAUDE_PROJECT_DIR:-}"
       }
     }
   }

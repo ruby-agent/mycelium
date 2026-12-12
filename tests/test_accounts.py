@@ -1,4 +1,5 @@
 import json
+import uuid
 import os
 import subprocess
 import sys
@@ -124,7 +125,78 @@ def test_hooks_use_account_mailbox(svc, live):
     out = hooks.run("claude-code", "SessionStart", json.dumps({"cwd": "/w/repo"}),
                     client=Client(live.url, agent=hooks.derive_name("claude-code", {"cwd": "/w/repo"}, env={})))
     d = json.loads(out)["hookSpecificOutput"]["additionalContext"]
-    assert f"{svc.implicit_account()}/repo-claude" in d and 'mail_hello(name="repo-claude")' in d
+    assert f"Your Mycelium mailbox is {svc.implicit_account()}/repo-claude; mail is ready, no need to call mail_hello" in d
+
+
+def test_session_title_names_mailbox_and_persists(svc, live, tmp_path, monkeypatch):
+    monkeypatch.setenv("MYCELIUM_STATE_DIR", str(tmp_path / "st"))
+    monkeypatch.delenv("MYCELIUM_AGENT_NAME", raising=False)
+    start = {"cwd": "/w/repo", "session_id": "s1", "session_title": "Auth Refactor", "hook_event_name": "SessionStart"}
+    assert hooks.derive_name("claude-code", start, env={}) == "auth-refactor"
+    c = Client(live.url, agent="auth-refactor")
+    d = json.loads(hooks.run("claude-code", "SessionStart", json.dumps(start), client=c))
+    assert "/auth-refactor; mail is ready" in d["hookSpecificOutput"]["additionalContext"]
+    # later events carry no title: the stored name keeps hooks on the same mailbox
+    later = {"cwd": "/w/repo", "session_id": "s1", "hook_event_name": "Stop"}
+    assert hooks.derive_name("claude-code", later, env={}) == "auth-refactor"
+    assert hooks.derive_name("claude-code", {**later, "session_id": "other"}, env={}) == "repo-claude"
+    assert hooks.derive_name("claude-code", later, env={"MYCELIUM_AGENT_NAME": "Pinned"}) == "pinned"
+
+
+def project_headers(project, agent=""):
+    return {"X-Mycelium-Project": project, "X-Mycelium-Agent": agent}
+
+
+async def sender_of(live, headers):
+    """Open an MCP session with `headers`, send one hello-free letter to `peer`, return who it came from."""
+    peer = Client(live.url, agent="peer")
+    peer.get("/unread")  # creates the mailbox
+    subject = f"s-{uuid.uuid4().hex}"
+    async with streamablehttp_client(live.url + "/mcp", headers=headers) as (r, w, _):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            res = await s.call_tool("mail_send", {"to": ["peer"], "subject": subject, "body": "y"})
+            assert not res.isError, texts(res)
+    items = [i for i in peer.get("/inbox", limit=50)["items"] if i["subject"] == subject]
+    peer.close()
+    return items[0]["from"]
+
+
+async def test_hook_claim_binds_mcp_session_without_hello(svc, live):
+    acct = svc.implicit_account()
+    c = Client(live.url, agent="worker-1")
+    c.post("/session", {"project": "/w/proj", "session_id": "a"})
+    c.close()
+    assert (await sender_of(live, project_headers("/w/proj"))).split("@")[0] == f"{acct}/worker-1"
+    # mail_hello stays as an optional rename
+    async with streamablehttp_client(live.url + "/mcp", headers=project_headers("/w/proj")) as (r, w, _):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            res = await s.call_tool("mail_hello", {"name": "renamed"})
+            assert json.loads(texts(res)[0])["you"] == f"{acct}/renamed"
+
+
+async def test_two_sessions_same_project_get_their_own_claims(svc, live):
+    for n in ("one", "two"):
+        c = Client(live.url, agent=n)
+        c.post("/session", {"project": "/w/p2"})
+        c.close()
+    first = await sender_of(live, project_headers("/w/p2"))
+    second = await sender_of(live, project_headers("/w/p2"))
+    assert {first.split("@")[0].split("/")[1], second.split("@")[0].split("/")[1]} == {"one", "two"}
+
+
+async def test_explicit_name_header_and_project_default_and_error(svc, live):
+    acct = svc.implicit_account()
+    assert (await sender_of(live, {"X-Mycelium-Agent": "Pinned Name"})).startswith(f"{acct}/pinned-name")
+    # no claim, no name: the project directory default the hook would also use
+    assert (await sender_of(live, {"X-Mycelium-Project": "/somewhere/My Repo"})).startswith(f"{acct}/my-repo-claude")
+    # nothing to go on: the helpful error remains
+    async with streamablehttp_client(live.url + "/mcp") as (r, w, _):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            res = await s.call_tool("mail_inbox", {})
+            assert res.isError and "mail_hello" in texts(res)[0]
 
 
 def test_banner_local_and_keys():
