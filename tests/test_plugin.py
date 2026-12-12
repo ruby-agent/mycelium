@@ -198,3 +198,23 @@ def test_setup_claude_code_runs_claude_mcp_add(home, tmp_path, monkeypatch):
     assert calls[0] == "mcp remove --scope user mycelium"
     assert calls[1] == ("mcp add --scope user --transport http mycelium http://127.0.0.1:8080/mcp "
                         "--header Authorization: Bearer ${MYCELIUM_KEY}")
+
+
+def test_setup_claude_plugin_mode_only_permissions(tmp_path, monkeypatch):
+    import json, shutil
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_k: None)
+    from mycelium import agent_setup as a
+    p = tmp_path / "settings.json"
+    p.write_text(json.dumps({"enabledPlugins": {"mycelium@mycelium": True},
+                             "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mycelium hook claude-code Stop"}]}]}}))
+    msgs = []
+    a.setup_claude("http://example.test:8793", False, False, p, out=msgs.append)
+    s = json.loads(p.read_text())
+    assert "hooks" not in s
+    assert "mcp__plugin_mycelium_mycelium__*" in s["permissions"]["allow"]
+    assert any("plugin detected" in m for m in msgs)
+
+
+def test_is_local_url():
+    from mycelium.agent_setup import is_local_url
+    assert is_local_url("http://127.0.0.1:8080") and not is_local_url("http://ruby-vm.tail.ts.net:8793")

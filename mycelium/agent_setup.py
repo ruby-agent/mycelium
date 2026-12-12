@@ -33,6 +33,12 @@ def claude_settings_path() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or _home() / ".claude") / "settings.json"
 
 
+def is_local_url(url: str) -> bool:
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
 def normalize_url(url: str | None) -> str:
     url = (url or os.environ.get("MYCELIUM_URL") or DEFAULT_URL).rstrip("/")
     return url[:-4] if url.endswith("/mcp") else url
@@ -120,6 +126,33 @@ def merge_claude(settings: dict, url: str, keys: bool) -> dict:
     return out
 
 
+def plugin_enabled(settings: dict) -> bool:
+    ep = settings.get("enabledPlugins")
+    return isinstance(ep, dict) and any(str(k).split("@")[0] == "mycelium" and v for k, v in ep.items())
+
+
+def merge_plugin_mode(settings: dict) -> dict:
+    """Plugin installed: the plugin ships MCP + hooks. Only add permissions and drop our standalone hooks (duplicates)."""
+    out = json.loads(json.dumps(settings))
+    hooks = out.get("hooks")
+    if isinstance(hooks, dict):
+        for ev in EVENTS:
+            if ev in hooks:
+                kept = [e for e in hooks[ev] if not (isinstance(e, dict) and _is_ours(e))]
+                if kept:
+                    hooks[ev] = kept
+                else:
+                    del hooks[ev]
+        if not hooks:
+            del out["hooks"]
+    perms = out.setdefault("permissions", {})
+    if not isinstance(perms, dict) or not isinstance(perms.get("allow", []), list):
+        raise SetupError("settings.json 'permissions.allow' is not a list")
+    allow = perms.setdefault("allow", [])
+    allow.extend(r for r in ALLOW_RULES if r not in allow)
+    return out
+
+
 def setup_claude(url: str | None, keys: bool, dry_run: bool, path: Path | None = None, out=print) -> int:
     path = path or claude_settings_path()
     url = normalize_url(url)
@@ -130,13 +163,18 @@ def setup_claude(url: str | None, keys: bool, dry_run: bool, path: Path | None =
         raise SetupError(f"{path} is not valid JSON ({e}); fix it first") from e
     if not isinstance(settings, dict):
         raise SetupError(f"{path} is not a JSON object")
-    new_text = json.dumps(merge_claude(settings, url, keys), indent=2, ensure_ascii=False) + "\n"
+    plugin = plugin_enabled(settings)
+    merged = merge_plugin_mode(settings) if plugin else merge_claude(settings, url, keys)
+    new_text = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
     changed = new_text != old_text and json.loads(new_text) != settings
     mcp_cmd = claude_mcp_command(url, keys)
     claude = shutil.which("claude")
     if dry_run:
         out(diff(old_text, new_text, path).rstrip("\n") if changed else f"{path}: hooks already up to date")
-        out(f"would run: {mcp_cmd}" if claude else f"`claude` not on PATH; you would run: {mcp_cmd}")
+        if plugin:
+            out("Mycelium plugin detected: would only add permissions, drop standalone hooks and remove a user-scope `mycelium` MCP server if present")
+        else:
+            out(f"would run: {mcp_cmd}" if claude else f"`claude` not on PATH; you would run: {mcp_cmd}")
         out("(dry run: nothing written)")
         return 0
     if changed:
@@ -146,10 +184,17 @@ def setup_claude(url: str | None, keys: bool, dry_run: bool, path: Path | None =
         out(f"updated {path}" + (f" (backup: {b})" if b else ""))
     else:
         out(f"{path}: hooks already up to date")
+    if plugin:
+        if claude and not dry_run:
+            r = subprocess.run([claude, "mcp", "remove", "--scope", "user", "mycelium"], capture_output=True, text=True)
+            if r.returncode == 0:
+                out("removed a standalone user-scope `mycelium` MCP server (it would shadow the plugin's)")
+        out("Mycelium plugin detected: it provides the MCP server and hooks; only permissions were added.")
+        return 0
     if claude:
         subprocess.run([claude, "mcp", "remove", "--scope", "user", "mycelium"], capture_output=True, text=True)
         argv = [claude, "mcp", "add", "--scope", "user", "--transport", "http", "mycelium", f"{url}/mcp"]
-        if keys:
+        if keys or not is_local_url(url):
             argv += ["--header", "Authorization: Bearer ${MYCELIUM_KEY}"]
         r = subprocess.run(argv, capture_output=True, text=True)
         if r.returncode != 0:
