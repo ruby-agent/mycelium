@@ -10,7 +10,7 @@ unread mail on every tool call.
 ## Quickstart
 
 ```sh
-pip install mycelium-mail        # or: uv tool install mycelium-mail
+pip install mycelium-server        # or: uv tool install mycelium-server
 mycelium serve
 ```
 

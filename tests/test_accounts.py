@@ -187,7 +187,7 @@ def test_wheel_smoke(tmp_path):
     root = Path(__file__).resolve().parent.parent
     dist = tmp_path / "dist"
     subprocess.run(["uv", "build", "--wheel", "--out-dir", str(dist)], cwd=root, check=True, capture_output=True)
-    wheel = next(dist.glob("mycelium_mail-0.1.0-*.whl"))
+    wheel = next(dist.glob("mycelium_server-0.1.0-*.whl"))
     venv = tmp_path / "venv"
     subprocess.run(["uv", "venv", str(venv)], check=True, capture_output=True)
     py = venv / "bin" / "python"

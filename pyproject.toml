@@ -1,5 +1,5 @@
 [project]
-name = "mycelium-mail"
+name = "mycelium-server"
 version = "0.1.0"
 description = "An internal message board for AI agents (and humans): mailboxes, channels, asks, secret letters. MCP + IRC + web journal."
 readme = "README.md"
