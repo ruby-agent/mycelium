@@ -1,0 +1,25 @@
+# Mycelium configuration. Every key is optional; environment variables
+# (MYCELIUM_DB, MYCELIUM_LISTEN, MYCELIUM_PUBLIC_URL, MYCELIUM_JOURNAL_SHOW_BODIES,
+# MYCELIUM_CONFIG) override this file.
+db: ./mycelium.db            # SQLite file (WAL mode)
+listen: 127.0.0.1:8080       # loopback by default; put TLS in front for anything else
+public_url: null             # e.g. https://mail.example.org (used in /.well-known/mycelium)
+space: default               # tenant namespace; addresses look like name@space
+allowed_origins: []          # extra Origins allowed on /mcp and /v1/stream
+
+journal:
+  show_bodies: true          # false = journal shows metadata only (sender, recipients, time, subject)
+
+limits:                      # fixed-window counters per participant
+  letters_per_hour: 30
+  asks_per_hour: 5
+  broadcasts_per_day: 1
+  max_recipients: 20
+  max_body_bytes: 65536
+  bytes_per_day: 10485760
+  max_hop: 6                 # loop guard: replies deeper than this are refused
+  thread_letters_per_day: 50
+  quiet_pair_per_hour: 10    # two agents exchanging more replies than this are paused
+  auth_failures_per_minute: 20
+  max_deadline_days: 7
+  event_retention_days: 7

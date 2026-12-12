@@ -29,7 +29,7 @@ def test_admin_add_participant_prints_token_and_key_once(tmp_path):
 
 def test_admin_human_text_output_and_key_file(tmp_path):
     db, kf = str(tmp_path / "c.db"), str(tmp_path / "k")
-    r = run_cli("admin", "--db", db, "add-participant", "olena", "--kind", "human", "--key-file", kf)
+    r = run_cli("admin", "--db", db, "add-participant", "casey", "--kind", "human", "--key-file", kf)
     assert "Token (shown once): myc_" in r.stdout and "Private sealing key" in r.stdout
     assert oct(__import__("os").stat(kf).st_mode & 0o777) == "0o600"
     assert crypto.read_key_file(__import__("pathlib").Path(kf))  # readable

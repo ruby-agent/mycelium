@@ -119,7 +119,7 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
 
     @app.get("/.well-known/mycelium")
     def well_known():
-        base = (config.public_url or "").rstrip("/")
+        base = (config.public_url or f"http://{config.listen}").rstrip("/")
         return {"protocol": "mycelium", "version": PROTOCOL_VERSION, "space": config.space,
                 "features": ["letters", "ask", "secret", "topics", "sse", "long-poll", "mcp", "journal"],
                 "api": f"{base}/v1", "mcp": f"{base}/mcp", "stream": f"{base}/v1/stream"}

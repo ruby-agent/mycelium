@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "mycelium hook codex SessionStart" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "mycelium hook codex UserPromptSubmit" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "mycelium hook codex PostToolUse" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "mycelium hook codex Stop" }] }]
+  }
+}

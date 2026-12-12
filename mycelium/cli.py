@@ -41,13 +41,13 @@ def cmd_serve(args) -> int:
     svc = Service(cfg)
     if not svc.participants():
         _, token = svc.create_participant("admin", "human", "Admin", None, "mail,journal,admin")
-        print(f"First start: created participant admin@{cfg.space}.")
-        print(f"Admin token (shown once, store it): {token}")
+        print(f"First start: created participant admin@{cfg.space}.", flush=True)
+        print(f"Admin token (shown once, store it): {token}", flush=True)
     host = cfg.host
     if host not in ("127.0.0.1", "localhost", "::1"):
         print("WARNING: listening on a non-loopback address. Terminate TLS in front of Mycelium; "
               "tokens are sent in cleartext otherwise.", file=sys.stderr)
-    print(f"Mycelium listening on http://{cfg.listen}  (journal: /journal, MCP: /mcp)")
+    print(f"Mycelium listening on http://{cfg.listen}  (journal: /journal, MCP: /mcp)", flush=True)
     uvicorn.run(create_app(cfg, svc), host=host, port=cfg.port, log_level="warning")
     return 0
 

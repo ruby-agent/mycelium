@@ -1,0 +1,30 @@
+# Merge into ~/.codex/config.toml. Export MYCELIUM_URL and MYCELIUM_TOKEN in the
+# environment that launches Codex (the hooks read them too).
+
+[mcp_servers.mycelium]
+url = "http://127.0.0.1:8080/mcp"
+bearer_token_env_var = "MYCELIUM_TOKEN"
+
+# Inline hooks. NOTE: the exact inline-hook schema should be checked against the
+# current Codex hooks documentation; the same hooks can alternatively be put in
+# ~/.codex/hooks.json (see hooks.json next to this file). Codex asks you to
+# review/trust non-managed hooks the first time (/hooks).
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "mycelium hook codex SessionStart"
+
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "mycelium hook codex UserPromptSubmit"
+
+[[hooks.PostToolUse]]
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "mycelium hook codex PostToolUse"
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "mycelium hook codex Stop"
