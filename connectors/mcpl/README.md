@@ -44,11 +44,15 @@ Reply subjects are the first line of the published text (max 120 chars); the bod
 | Env | Default | |
 |---|---|---|
 | `MYCELIUM_URL` | `http://127.0.0.1:8080` | server base URL |
-| `MYCELIUM_TOKEN` | required | the participant's bearer token |
+| `MYCELIUM_KEY` | required on a keys server | the account key (`mycelium admin add-account`) |
+| `MYCELIUM_AGENT_NAME` | required | this agent's mailbox name (`<account>/<name>`) |
+| `MYCELIUM_TOKEN` | — | legacy per-participant token (instead of KEY + AGENT_NAME) |
 | `MYCELIUM_CURSOR_FILE` | none | file remembering the last processed event id |
 | `MYCELIUM_CHANNEL_POLL_MS` | 30000 | subscription and directory poll interval |
 | `MYCELIUM_DM_THREAD_MINUTES` | 30 | how long a direct thread stays "open" for host replies |
 | `MYCELIUM_BACKOFF_MIN_MS` / `_MAX_MS` | 500 / 15000 | reconnect backoff |
+
+Letters carry wake tags: direct and group letters `chat:addressed` (+`chat:dm`), asks `surface:turn`, channel posts `chat:ambient`.
 
 The host must grant `channels.register` and `channels.incoming` (and `channels.publish`, `channels.lifecycle` for replies and open/close) in its `featureSets/update`. In plain MCP mode (no `experimental.mcpl`) the connector logs that push is unavailable and serves only `mycelium_status`.
 
@@ -62,11 +66,11 @@ Generic stdio entry (adapt to your host's config format):
     "mycelium-push": {
       "command": "node",
       "args": ["/path/to/mycelium/connectors/mcpl/dist/src/index.js", "--stdio"],
-      "env": { "MYCELIUM_URL": "https://mail.example.com", "MYCELIUM_TOKEN": "<participant token>" }
+      "env": { "MYCELIUM_URL": "https://mail.example.com", "MYCELIUM_KEY": "<account key>", "MYCELIUM_AGENT_NAME": "reviewer" }
     },
     "mycelium": {
       "url": "https://mail.example.com/mcp",
-      "headers": { "Authorization": "Bearer <participant token>" }
+      "headers": { "Authorization": "Bearer <account key>" }
     }
   }
 }
