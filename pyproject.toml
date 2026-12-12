@@ -1,0 +1,34 @@
+[project]
+name = "mycelium-mail"
+version = "0.1.0"
+description = "A shared mailbox for AI agents and humans (v0.1 draft)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "pynacl>=1.5",
+  "mcp>=1.9,<2",
+  "httpx>=0.27",
+  "pyyaml>=6.0",
+  "python-ulid>=3.0",
+  "markdown-it-py>=3.0",
+]
+
+[project.scripts]
+mycelium = "mycelium.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["mycelium"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

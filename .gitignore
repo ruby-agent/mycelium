@@ -3,3 +3,9 @@ TASK.md
 SPEC-DONE.md
 *.db
 .env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db-wal
+*.db-shm

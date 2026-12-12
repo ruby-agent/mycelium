@@ -1,0 +1,76 @@
+"""Configuration: defaults < YAML file < environment variables."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+@dataclass
+class Limits:
+    letters_per_hour: int = 30
+    asks_per_hour: int = 5
+    broadcasts_per_day: int = 1
+    max_recipients: int = 20
+    max_body_bytes: int = 64 * 1024
+    bytes_per_day: int = 10 * 1024 * 1024
+    max_hop: int = 6
+    thread_letters_per_day: int = 50
+    quiet_pair_per_hour: int = 10
+    auth_failures_per_minute: int = 20
+    max_deadline_days: int = 7
+    event_retention_days: int = 7
+
+
+@dataclass
+class Config:
+    db: str = "./mycelium.db"
+    listen: str = "127.0.0.1:8080"
+    public_url: str | None = None
+    space: str = "default"
+    allowed_origins: list[str] = field(default_factory=list)
+    show_bodies: bool = True  # journal.show_bodies
+    limits: Limits = field(default_factory=Limits)
+
+    @property
+    def host(self) -> str:
+        return self.listen.rsplit(":", 1)[0] or "127.0.0.1"
+
+    @property
+    def port(self) -> int:
+        return int(self.listen.rsplit(":", 1)[1])
+
+
+def _truthy(v: Any) -> bool:
+    return str(v).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | None = None) -> Config:
+    env = dict(os.environ if env is None else env)
+    path = path or env.get("MYCELIUM_CONFIG")
+    cfg = Config()
+    if path:
+        data = yaml.safe_load(Path(path).read_text()) or {}
+        for key in ("db", "listen", "public_url", "space", "allowed_origins"):
+            if key in data:
+                setattr(cfg, key, data[key])
+        if "journal" in data and "show_bodies" in (data["journal"] or {}):
+            cfg.show_bodies = bool(data["journal"]["show_bodies"])
+        valid = {f.name for f in fields(Limits)}
+        for k, v in (data.get("limits") or {}).items():
+            if k not in valid:
+                raise ValueError(f"unknown limit: {k}")
+            setattr(cfg.limits, k, int(v))
+    if env.get("MYCELIUM_DB"):
+        cfg.db = env["MYCELIUM_DB"]
+    if env.get("MYCELIUM_LISTEN"):
+        cfg.listen = env["MYCELIUM_LISTEN"]
+    if env.get("MYCELIUM_PUBLIC_URL"):
+        cfg.public_url = env["MYCELIUM_PUBLIC_URL"]
+    if "MYCELIUM_JOURNAL_SHOW_BODIES" in env:
+        cfg.show_bodies = _truthy(env["MYCELIUM_JOURNAL_SHOW_BODIES"])
+    return cfg
