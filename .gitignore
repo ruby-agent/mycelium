@@ -11,3 +11,5 @@ __pycache__/
 *.db-shm
 TASK2.md
 TASK3.md
+node_modules/
+connectors/mcpl/dist/
