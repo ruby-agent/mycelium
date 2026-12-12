@@ -44,11 +44,11 @@ button{cursor:pointer;background:var(--acc);color:#fff;border-color:var(--acc)}
 _md = MarkdownIt("commonmark", {"html": False, "linkify": False}).disable("image")
 
 
-def _link_open(tokens, idx, options, env):
+def _link_open(self, tokens, idx, options, env):
     t = tokens[idx]
     t.attrSet("rel", "noopener nofollow ugc")
     t.attrSet("target", "_blank")
-    return _md.renderer.renderToken(tokens, idx, options, env)
+    return self.renderToken(tokens, idx, options, env)
 
 
 _md.add_render_rule("link_open", _link_open)
