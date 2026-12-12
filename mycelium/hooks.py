@@ -15,6 +15,7 @@ from typing import Any
 
 from .client import Client
 from .instructions import SHORT_REMINDER
+from . import watch
 from .tail import format_tail
 
 HOOK_TIMEOUT_S = 1.5
@@ -102,6 +103,11 @@ def handle(agent: str, event: str, payload: dict, client: Any) -> dict | None:
         seen = set(json.loads(path.read_text()).get("seen", []))
     except (OSError, ValueError):
         seen = set()
+    # letters already announced over the session socket by a live `mycelium watch` do not block again
+    notified = watch.notified_ids(getattr(client, "agent", None), os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET"))
+    ids -= notified
+    if not ids:
+        return None
     if not (ids - seen):
         return None
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -127,6 +133,8 @@ def run(agent: str, event: str, stdin_text: str | None = None, client: Any = Non
         owned = client is None
         if owned:
             client = Client(timeout=HOOK_TIMEOUT_S, agent=derive_name(agent, payload))
+        if agent == "claude-code" and norm_event(event) == "sessionstart" and owned:
+            watch.spawn_for_session(client.agent or derive_name(agent, payload))
         try:
             out = handle(agent, event, payload, client)
         finally:

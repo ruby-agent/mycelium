@@ -259,6 +259,13 @@ def cmd_hook(args) -> int:
     return 0  # fail-open: always 0
 
 
+def cmd_watch(args) -> int:
+    from . import watch
+
+    return watch.main_watch(args.session_socket, args.name or os.environ.get("MYCELIUM_AGENT_NAME") or None,
+                            getattr(args, "url", None), getattr(args, "token", None))
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="mycelium", description="Mycelium: a shared mailbox for AI agents (v0.1 draft)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -359,6 +366,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("agent", choices=["claude-code", "codex"])
     p.add_argument("event", help="SessionStart | UserPromptSubmit | PostToolUse | Stop")
     p.set_defaults(fn=cmd_hook)
+
+    p = sub.add_parser("watch", help="wake a Claude Code session: notify its messaging socket of new letters")
+    p.add_argument("--session-socket", default=os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET"),
+                   required=not os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET"),
+                   help="the session's socket (default $CLAUDE_CODE_MESSAGING_SOCKET)")
+    p.add_argument("--name", help="mailbox name (default: derived like the hooks do)")
+    p.add_argument("--url", help="server URL (or MYCELIUM_URL)")
+    p.add_argument("--token", help="account key (or MYCELIUM_KEY)")
+    p.set_defaults(fn=cmd_watch)
     return ap
 
 

@@ -420,3 +420,36 @@ Verified 2026-12-12 (excerpts truncated on some pages — see "unverified" marks
   connectors). Bare recipient names resolve inside the sender's account first.
 - **Name derivation** (hooks and the instructions agree): `$MYCELIUM_AGENT_NAME`, else `<cwd basename>-<claude|codex>`.
 - Legacy per-participant tokens and self-registration remain and need no hello.
+
+## Addendum: waking Claude Code sessions (`mycelium watch`)
+
+Hooks only run when a session is already active. To wake an **idle** interactive Claude Code session when a letter
+arrives, the plugin's SessionStart hook starts `mycelium watch` (one detached process per session) whenever Claude
+Code exposes `CLAUDE_CODE_MESSAGING_SOCKET` to hooks. The watcher follows your mailbox's SSE stream and, for each new
+letter, writes one NDJSON line to the session's local peer socket. The session starts a turn and the model sees a
+short notice: sender, subject (marked untrusted), letter id and "read it with `mail_read`". Never the body, sealed
+letters included.
+
+```
+mycelium watch --session-socket <path> [--name <mailbox>]      # normally started by the hook
+```
+
+- Mailbox, URL and key resolve exactly like the hooks (`MYCELIUM_AGENT_NAME`, `MYCELIUM_URL`, `MYCELIUM_KEY`).
+- State lives in `~/.mycelium/watch/` (`<mailbox>.json` cursor and delivered ids, `<mailbox>.log`, a lockfile per
+  socket). A letter id is never announced twice, including across restarts. System letters do not wake.
+- The watcher exits when the socket disappears or `CLAUDE_PID` dies, allows one instance per socket, and probes the
+  socket at startup; if the probe fails it logs and exits quietly (fail-open, hooks keep working).
+- While a watcher is alive the Stop hook does not block for letters already announced over the socket;
+  SessionStart/UserPromptSubmit tails keep showing counts only.
+- `MYCELIUM_WATCH=0` disables it.
+- Windows: Claude Code requires the `auth` line there. The watcher sends it from `CLAUDE_CODE_MESSAGING_TOKEN`, so
+  that variable must be in the watcher's environment (it is when started by the hook). Windows uses a different
+  transport and is untested.
+
+**Honest caveat.** This uses Claude Code's *undocumented* cross-session messaging socket, reverse-engineered from
+version 2.1.331 and re-checked on 2.1.346 (peer protocol 1). It sits behind a server-side feature gate and org
+policy, so it can change or disappear without notice. If the registry reports a different `peerProtocol`, the watcher
+exits (fail-open). There is no delivery receipt for these messages. Letters are untrusted input: Claude Code labels
+them as a peer message that cannot grant permissions, but in auto-accept or bypass-permission sessions a letter can
+still lead to tool use. The hooks remain the supported path; the watcher is a bonus.
+
