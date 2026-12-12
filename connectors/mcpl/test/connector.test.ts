@@ -12,6 +12,7 @@ const uniq = (p: string) => `${p}${++n}`;
 before(async () => { server = await TestServer.start(); });
 after(async () => { for (const h of hosts) h.close(); await server.destroy(); });
 
+const unreadLetters = (inbox: any): any[] => inbox.letters ?? inbox.items;
 async function pair() {
   const alice = await server.participant(uniq('alice'));
   const bob = await server.participant(uniq('bob'));
@@ -38,7 +39,12 @@ describe('mycelium-mcpl', () => {
     assert.equal((h.receipt as any).accepted, true);
     assert.ok((h.init.capabilities.experimental.mcpl.featureSets as any[]).length > 0);
     const reg = h.registers[0]!;
-    assert.deepEqual(reg.map((c) => c.id).sort(), ['mycelium:asks', 'mycelium:dm', `mycelium:#${ch}`].sort());
+    const ids = reg.map((c) => c.id);
+    assert.ok(ids.includes('mycelium:asks') && ids.includes(`mycelium:#${ch}`));
+    assert.ok(ids.includes(`mycelium:dm:${alice.handle}`));
+    assert.ok(!ids.includes(`mycelium:dm:${bob.handle}`), 'no dm channel to myself');
+    assert.ok(!ids.includes('mycelium:dm'), 'old single dm channel is gone');
+    assert.equal(reg.find((c) => c.id === `mycelium:dm:${alice.handle}`)!.label, `DM with ${alice.handle}`);
     for (const c of reg) {
       assert.equal(c.direction, 'bidirectional');
       assert.equal(c.initiallyOpen, true);
@@ -50,7 +56,7 @@ describe('mycelium-mcpl', () => {
     const h = await hostFor(bob);
     const sent = await alice.send({ to: [bob.handle], subject: 'Hello Bob', body: 'the body text' });
     const m = await until('incoming', () => h.incoming[0]);
-    assert.equal(m.channelId, 'mycelium:dm');
+    assert.equal(m.channelId, `mycelium:dm:${alice.handle}`);
     assert.equal(m.messageId, sent.id);
     assert.equal(m.threadId, sent.thread_id);
     assert.equal(m.author.id, alice.handle);
@@ -77,7 +83,8 @@ describe('mycelium-mcpl', () => {
     const t1 = await alice.send({ to: [bob.handle], subject: 'First thread', body: 'one' });
     const t2 = await alice.send({ to: [bob.handle], subject: 'Second thread', body: 'two' });
     await until('two incoming', () => h.incoming.length === 2);
-    const res = await h.publish('mycelium:dm', h.conversationFor('mycelium:dm', t1.thread_id), 'reply to the first\nmore');
+    const dm = `mycelium:dm:${alice.handle}`;
+    const res = await h.publish(dm, h.conversationFor(dm, t1.thread_id), 'reply to the first\nmore', { metadata: { threadId: t1.thread_id } });
     assert.equal(res.delivered, true);
     assert.ok(res.messageId);
     const inbox = (await alice.inbox('unread')) as any;
@@ -87,8 +94,67 @@ describe('mycelium-mcpl', () => {
     assert.equal(reply.thread_id, t1.thread_id);
     assert.notEqual(reply.thread_id, t2.thread_id);
     assert.equal(reply.subject, 'reply to the first');
-    // unknown conversation: refused, not misdirected
-    assert.equal((await h.publish('mycelium:dm', 'conv-unknown', 'x')).delivered, false);
+    // no hint: the most recently active open thread with that partner (t1, just replied in)
+    const res2 = await h.publish(dm, 'whatever', 'no hint here');
+    const l2 = unreadLetters(await alice.inbox('unread')).find((l: any) => l.id === res2.messageId);
+    assert.equal(l2.thread_id, t1.thread_id);
+    // unknown dm channel: refused
+    assert.equal((await h.publish('mycelium:dm:nobody-here', 'c', 'x')).delivered, false);
+  });
+
+  it('starts a new direct letter from the host when no thread is open', async () => {
+    const { alice, bob } = await pair();
+    const h = await hostFor(bob, { env: { MYCELIUM_DM_THREAD_MINUTES: '30' } });
+    const long = 'x'.repeat(100);
+    const res = await h.publish(`mycelium:dm:${alice.handle}`, 'c-new', `${long}\nline two\nline three`);
+    assert.equal(res.delivered, true);
+    const l = unreadLetters(await alice.inbox('unread')).find((x: any) => x.id === res.messageId);
+    assert.ok(l, 'lands at the right recipient');
+    assert.equal(l.from, bob.handle);
+    assert.equal(l.subject.length, 80);
+    const full = await alice.req('GET', `/letters/${res.messageId}`);
+    assert.equal(full.body, 'line two\nline three');
+    // a follow-up inside the window continues that thread
+    const res2 = await h.publish(`mycelium:dm:${alice.handle}`, 'c-new', 'second message');
+    const l2 = unreadLetters(await alice.inbox('unread')).find((x: any) => x.id === res2.messageId);
+    assert.equal(l2.thread_id, l.thread_id);
+  });
+
+  it('starts a new thread when the open thread is older than the window', async () => {
+    const { alice, bob } = await pair();
+    const h = await hostFor(bob, { env: { MYCELIUM_DM_THREAD_MINUTES: '0.0005' } }); // 30 ms
+    const t = await alice.send({ to: [bob.handle], subject: 'old', body: 'b' });
+    await until('incoming', () => h.incoming[0]);
+    await new Promise((r) => setTimeout(r, 200));
+    const res = await h.publish(`mycelium:dm:${alice.handle}`, 'c', 'fresh start\nbody');
+    const l = unreadLetters(await alice.inbox('unread')).find((x: any) => x.id === res.messageId);
+    assert.notEqual(l.thread_id, t.thread_id);
+  });
+
+  it('routes group letters to a group channel and replies to all', async () => {
+    const { alice, bob } = await pair();
+    const carol = await server.participant(uniq('carol'));
+    const h = await hostFor(bob);
+    const sent = await alice.send({ to: [bob.handle, carol.handle], subject: 'Trio', body: 'hi both' });
+    const m = await until('group incoming', () => h.incoming[0]);
+    assert.ok(m.channelId.startsWith('mycelium:group:'), m.channelId);
+    const reg = await until('group registered', () => h.changes.find((x) => x.added?.some((d) => d.id === m.channelId)));
+    assert.match(String((reg.added![0] as any).label), new RegExp(`${alice.handle}.*${carol.handle}|${carol.handle}.*${alice.handle}`));
+    const res = await h.publish(m.channelId, h.conversationFor(m.channelId, sent.thread_id), 'reply all\nbody');
+    assert.equal(res.delivered, true);
+    for (const p of [alice, carol]) {
+      const l = unreadLetters(await p.inbox('unread')).find((x: any) => x.id === res.messageId);
+      assert.ok(l, `${p.handle} got the reply`);
+      assert.equal(l.thread_id, sent.thread_id);
+    }
+  });
+
+  it('registers a dm channel when a new participant joins the directory', async () => {
+    const { bob } = await pair();
+    const h = await hostFor(bob);
+    const dave = await server.participant(uniq('dave'));
+    const c = await until('dm channels/changed', () => h.changes.find((x) => x.added?.some((d) => d.id === `mycelium:dm:${dave.handle}`)));
+    assert.ok(c);
   });
 
   it('pushes channel posts and posts to a channel (with thread hint)', async () => {

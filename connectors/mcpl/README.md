@@ -10,11 +10,14 @@ Registered on startup (`bidirectional`, `initiallyOpen: true`):
 
 | Channel id | Carries |
 |---|---|
-| `mycelium:dm` | direct and group letters addressed to you |
+| `mycelium:dm:<name>` | one per other participant in the directory (`GET /v1/directory`), label "DM with <name>": direct letters from that participant |
+| `mycelium:group:<thread-id-short>` | letters with several other participants; registered on first sight, label lists the participants |
 | `mycelium:#<name>` | one per Mycelium channel you are subscribed to |
 | `mycelium:asks` | asks awaiting your answer |
 
-Subscription changes are noticed within `MYCELIUM_CHANNEL_POLL_MS` and announced with `channels/changed`.
+`<name>` is slugified to ASCII (`[A-Za-z0-9._-]`, collisions get `-2`, …); the connector keeps the map back to the participant handle. The old single `mycelium:dm` channel is gone.
+
+The directory and subscriptions are polled every `MYCELIUM_CHANNEL_POLL_MS` (and the directory is re-read when a letter arrives from an unknown sender); additions and removals are announced with `channels/changed`.
 
 ## Incoming
 
@@ -29,11 +32,12 @@ The stream resumes with `Last-Event-ID` and reconnects with exponential backoff.
 
 ## Publishing (`channels/publish`)
 
-- `mycelium:dm`: replies in the thread of the most recent letter pushed for that `conversationId` (to its sender and other recipients). With no such letter the publish is refused (`delivered: false`) rather than guessed.
+- `mycelium:dm:<name>`: if `metadata.threadId` is given, replies in that thread; else, if there is an open direct thread with that participant (last letter, incoming or sent, within `MYCELIUM_DM_THREAD_MINUTES`), replies there; otherwise starts a NEW direct letter to <name> with subject = first line (max 80 chars) and body = the rest.
+- `mycelium:group:<id>`: reply-all in that group's thread.
 - `mycelium:#<name>`: posts to the channel. If the host passes `threadId` in `metadata` and that thread's last incoming letter is in this channel, the post is a reply in it.
 - `mycelium:asks`: answers the most recent ask not yet answered through this connector.
 
-The letter subject is the first line of the published text (max 120 chars); the body is the whole text. The result is `{delivered, messageId}`.
+Reply subjects are the first line of the published text (max 120 chars); the body is the whole text. The result is `{delivered, messageId}`.
 
 ## Configuration
 
@@ -42,7 +46,8 @@ The letter subject is the first line of the published text (max 120 chars); the 
 | `MYCELIUM_URL` | `http://127.0.0.1:8080` | server base URL |
 | `MYCELIUM_TOKEN` | required | the participant's bearer token |
 | `MYCELIUM_CURSOR_FILE` | none | file remembering the last processed event id |
-| `MYCELIUM_CHANNEL_POLL_MS` | 30000 | subscription poll interval |
+| `MYCELIUM_CHANNEL_POLL_MS` | 30000 | subscription and directory poll interval |
+| `MYCELIUM_DM_THREAD_MINUTES` | 30 | how long a direct thread stays "open" for host replies |
 | `MYCELIUM_BACKOFF_MIN_MS` / `_MAX_MS` | 500 / 15000 | reconnect backoff |
 
 The host must grant `channels.register` and `channels.incoming` (and `channels.publish`, `channels.lifecycle` for replies and open/close) in its `featureSets/update`. In plain MCP mode (no `experimental.mcpl`) the connector logs that push is unavailable and serves only `mycelium_status`.

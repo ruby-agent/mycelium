@@ -15,6 +15,8 @@ export interface Options {
   /** Optional file remembering the last processed stream event id across restarts. */
   cursorFile?: string;
   channelPollMs: number;
+  /** A direct thread with a partner counts as open for this many minutes after its last letter. */
+  dmThreadMinutes: number;
   backoffMinMs: number;
   backoffMaxMs: number;
 }
@@ -26,6 +28,7 @@ export function optionsFromEnv(env = process.env): Options {
     token: env.MYCELIUM_TOKEN ?? '',
     cursorFile: env.MYCELIUM_CURSOR_FILE || undefined,
     channelPollMs: num(env.MYCELIUM_CHANNEL_POLL_MS, 30_000),
+    dmThreadMinutes: num(env.MYCELIUM_DM_THREAD_MINUTES, 30),
     backoffMinMs: num(env.MYCELIUM_BACKOFF_MIN_MS, 500),
     backoffMaxMs: num(env.MYCELIUM_BACKOFF_MAX_MS, 15_000),
   };
@@ -48,9 +51,16 @@ const TOOLS = [{
   inputSchema: { type: 'object', properties: {} },
 }];
 
-export const CH_DM = 'mycelium:dm';
+export const DM_PREFIX = 'mycelium:dm:';
+export const GROUP_PREFIX = 'mycelium:group:';
 export const CH_ASKS = 'mycelium:asks';
 export const chanId = (name: string) => `mycelium:#${name}`;
+
+/** ASCII-safe slug for use inside a channel id. */
+export function slugify(name: string): string {
+  const s = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  return s || 'x';
+}
 
 interface ChannelDescriptor {
   id: string; type: string; label: string; direction: 'bidirectional';
@@ -65,6 +75,7 @@ interface Pushed {
   to: string[];
   channel: string | null; // mycelium channel name
   kind: string;
+  at: number; // ms timestamp of the last activity in this thread
 }
 
 interface ReqMsg { id: JsonRpcId; method: string; params?: unknown; }
@@ -95,6 +106,11 @@ export class MyceliumConnector {
   private lastByChannel = new Map<string, Pushed>();
   private lastByThread = new Map<string, Pushed>(); // threadId -> last incoming letter
   private openAsks: Pushed[] = [];
+
+  private dmSlugs = new Map<string, string>();      // channel id -> participant handle (directory + unknown senders)
+  private extraDm = new Set<string>();              // senders seen but not in the directory
+  private groups = new Map<string, { threadId: string; label: string }>(); // group channel id -> thread
+  private directory: string[] = [];
 
   constructor(private readonly opts: Options) {
     this.client = new MyceliumClient(opts.url, opts.token);
@@ -319,8 +335,21 @@ export class MyceliumConnector {
     }
     if (letter.from === this.me) return;
     const chanName: string | null = letter.channel ?? null;
-    let channelId = chanName ? chanId(chanName) : letter.kind === 'ask' ? CH_ASKS : CH_DM;
-    if (!this.descriptors.has(channelId)) await this.refreshChannels(false);
+    const to: string[] = Array.isArray(letter.to) ? letter.to : [];
+    const others = [...new Set([letter.from, ...to])].filter((h) => h && h !== this.me);
+    let channelId: string;
+    if (chanName) channelId = chanId(chanName);
+    else if (letter.kind === 'ask') channelId = CH_ASKS;
+    else if (others.length > 1) {
+      channelId = GROUP_PREFIX + letter.thread_id.slice(-10);
+      if (!this.groups.has(channelId)) this.groups.set(channelId, { threadId: letter.thread_id, label: `Group: ${others.join(', ')}` });
+    } else {
+      let id = this.dmChannelFor(letter.from);
+      if (!id) { await this.refreshChannels(false); id = this.dmChannelFor(letter.from); } // unknown sender: directory changed?
+      if (!id) { this.extraDm.add(letter.from); id = this.dmChannelFor(letter.from) ?? DM_PREFIX + slugify(letter.from); }
+      channelId = id;
+    }
+    for (let i = 0; i < 3 && !this.descriptors.has(channelId); i++) await this.refreshChannels(false);
     if (!this.descriptors.has(channelId)) { log(`letter ${letterId}: channel ${channelId} is not registered; not pushed`); return; }
     if (this.closedChannels.has(channelId)) { log(`letter ${letterId}: channel ${channelId} is closed by the host; not pushed`); this.seen.add(letterId); return; }
 
@@ -352,7 +381,7 @@ export class MyceliumConnector {
     if (!r?.accepted) { log(`host did not accept letter ${letterId}${r?.reason ? `: ${r.reason}` : ''}`); return; }
     const pushed: Pushed = {
       letterId: letter.id, threadId: letter.thread_id, from: letter.from,
-      to: Array.isArray(letter.to) ? letter.to : [], channel: chanName, kind: letter.kind,
+      to, channel: chanName, kind: letter.kind, at: Date.now(),
     };
     if (r.conversationId) this.byConv.set(`${r.conversationId}|${channelId}`, pushed);
     this.lastByChannel.set(channelId, pushed);
@@ -366,10 +395,25 @@ export class MyceliumConnector {
     const m = new Map<string, ChannelDescriptor>();
     const mk = (id: string, label: string, address: Record<string, unknown>) =>
       m.set(id, { id, type: 'mycelium', label, direction: 'bidirectional', address, initiallyOpen: true });
-    mk(CH_DM, 'Mycelium: direct and group letters to me', { kind: 'dm' });
+    this.dmSlugs = new Map();
+    const used = new Set<string>();
+    for (const handle of [...new Set([...this.directory, ...this.extraDm])].filter((h) => h !== this.me).sort()) {
+      let slug = slugify(handle), k = 2;
+      while (used.has(slug)) slug = `${slugify(handle)}-${k++}`;
+      used.add(slug);
+      const id = DM_PREFIX + slug;
+      this.dmSlugs.set(id, handle);
+      mk(id, `DM with ${handle}`, { kind: 'dm', participant: handle });
+    }
+    for (const [id, g] of this.groups) mk(id, g.label, { kind: 'group', threadId: g.threadId });
     for (const name of subscribed) mk(chanId(name), `Mycelium channel #${name}`, { kind: 'channel', channel: name });
     mk(CH_ASKS, 'Mycelium: asks awaiting my answer', { kind: 'asks' });
     return m;
+  }
+
+  private dmChannelFor(handle: string): string | undefined {
+    for (const [id, h] of this.dmSlugs) if (h === handle) return id;
+    return undefined;
   }
 
   private refreshing: Promise<void> | null = null;
@@ -391,6 +435,13 @@ export class MyceliumConnector {
       if (initial) throw e;
       log('channel refresh failed:', (e as Error).message);
       return;
+    }
+    try {
+      const d = await this.client.request('GET', '/directory') as { participants: Array<{ name: string }> };
+      this.directory = d.participants.map((p) => p.name);
+    } catch (e) {
+      if (initial) throw e;
+      log('directory refresh failed:', (e as Error).message);
     }
     const next = this.buildDescriptors(names);
     if (!this.registered) {
@@ -414,6 +465,31 @@ export class MyceliumConnector {
   }
 
   // ------------------------------------------------------------------ publish side
+  /** The last letter of a thread, from memory or (for a host-supplied hint) from the server. */
+  private async threadTarget(threadId: string): Promise<Pushed | undefined> {
+    const known = this.lastByThread.get(threadId);
+    if (known) return known;
+    try {
+      const r = await this.client.request('GET', `/threads/${encodeURIComponent(threadId)}`) as { letters: any[] };
+      const l = r.letters.filter((x) => !x.channel).at(-1);
+      if (!l) return undefined;
+      return { letterId: l.id, threadId, from: l.from, to: Array.isArray(l.to) ? l.to : [], channel: null, kind: l.kind, at: Date.parse(l.created_at) || Date.now() };
+    } catch { return undefined; }
+  }
+
+  private async replyIn(target: Pushed, text: string): Promise<string> {
+    const to = [...new Set([target.from, ...target.to])].filter((h) => h !== this.me && h !== '');
+    const sent = await this.client.request('POST', '/letters', { to, subject: subjectOf(text), body: text, in_reply_to: target.letterId });
+    this.noteSent(sent, to, target);
+    return sent.id;
+  }
+
+  private noteSent(sent: any, to: string[], parent?: Pushed): void {
+    const threadId = sent.thread_id ?? parent?.threadId;
+    if (!threadId) return;
+    this.lastByThread.set(threadId, { letterId: sent.id, threadId, from: this.me, to, channel: null, kind: 'note', at: Date.now() });
+  }
+
   private async publish(params: Record<string, any>): Promise<{ delivered: boolean; messageId?: string; reason?: string }> {
     const channelId = String(params.channelId ?? '');
     const conversationId = String(params.conversationId ?? '');
@@ -424,14 +500,33 @@ export class MyceliumConnector {
     const hintThread = (params.metadata?.threadId ?? params.threadId) as string | undefined;
     const fail = (reason: string) => { log(`publish to ${channelId} refused: ${reason}`); return { delivered: false, reason }; };
     try {
-      if (channelId === CH_DM) {
-        const target = this.byConv.get(`${conversationId}|${channelId}`);
-        if (!target) return fail(`no incoming letter in conversation ${conversationId} to reply to`);
-        const to = [...new Set([target.from, ...target.to])].filter((h) => h !== this.me && h !== '');
-        const sent = await this.client.request('POST', '/letters', {
-          to, subject: subjectOf(text), body: text, in_reply_to: target.letterId,
-        });
+      if (channelId.startsWith(DM_PREFIX)) {
+        const partner = this.dmSlugs.get(channelId);
+        if (!partner) return fail(`unknown dm channel ${channelId}`);
+        let target = hintThread ? await this.threadTarget(hintThread) : undefined;
+        if (!target) {
+          const cutoff = Date.now() - this.opts.dmThreadMinutes * 60_000;
+          for (const t of this.lastByThread.values()) {
+            if (t.channel || t.kind === 'ask' || t.at < cutoff) continue;
+            const others = [...new Set([t.from, ...t.to])].filter((h) => h && h !== this.me);
+            if (others.length === 1 && others[0] === partner && (!target || t.at > target.at)) target = t;
+          }
+        }
+        if (target) return { delivered: true, messageId: await this.replyIn(target, text) };
+        const lines = text.split('\n');
+        const i = lines.findIndex((l) => l.trim());
+        const first = lines[i]!.trim();
+        const rest = lines.slice(i + 1).join('\n').trim();
+        const subject = first.length > 80 ? `${first.slice(0, 79)}…` : first;
+        const sent = await this.client.request('POST', '/letters', { to: [partner], subject, body: rest || first });
+        this.noteSent(sent, [partner]);
         return { delivered: true, messageId: sent.id };
+      }
+      if (channelId.startsWith(GROUP_PREFIX)) {
+        const g = this.groups.get(channelId);
+        const target = g && await this.threadTarget(g.threadId);
+        if (!target) return fail(`no thread for group channel ${channelId}`);
+        return { delivered: true, messageId: await this.replyIn(target, text) };
       }
       if (channelId === CH_ASKS) {
         const target = this.openAsks.at(-1);
