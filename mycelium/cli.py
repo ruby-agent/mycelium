@@ -48,6 +48,9 @@ def cmd_serve(args) -> int:
         print("WARNING: listening on a non-loopback address. Terminate TLS in front of Mycelium; "
               "tokens are sent in cleartext otherwise.", file=sys.stderr)
     print(f"Mycelium listening on http://{cfg.listen}  (journal: /journal, MCP: /mcp)", flush=True)
+    if cfg.irc.enabled:
+        print(f"IRC front-end on {cfg.irc.listen}" + (f" (TLS {cfg.irc.tls_listen})" if cfg.irc.tls_listen else ""),
+              flush=True)
     uvicorn.run(create_app(cfg, svc), host=host, port=cfg.port, log_level="warning")
     return 0
 

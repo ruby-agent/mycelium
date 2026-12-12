@@ -28,6 +28,18 @@ class Limits:
 
 
 @dataclass
+class IrcConfig:
+    enabled: bool = False
+    listen: str = "127.0.0.1:6667"
+    tls_listen: str | None = None  # e.g. 0.0.0.0:6697 (needs tls_cert + tls_key)
+    tls_cert: str | None = None
+    tls_key: str | None = None
+    server_name: str = "mycelium.local"
+    replay_unread: int = 50  # max unread letters replayed on connect
+    mark_read: bool = True  # letters delivered to an IRC session count as read
+
+
+@dataclass
 class Config:
     db: str = "./mycelium.db"
     listen: str = "127.0.0.1:8080"
@@ -38,6 +50,7 @@ class Config:
     join_token: str | None = None  # server.join_token: shared secret for MCP auto-registration
     open_join: bool = False  # server.open_join: anyone who can reach /mcp may register (private networks only)
     limits: Limits = field(default_factory=Limits)
+    irc: IrcConfig = field(default_factory=IrcConfig)
 
     @property
     def host(self) -> str:
@@ -73,6 +86,12 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
             if k not in valid:
                 raise ValueError(f"unknown limit: {k}")
             setattr(cfg.limits, k, int(v))
+        irc_valid = {f.name for f in fields(IrcConfig)}
+        for k, v in (data.get("irc") or {}).items():
+            if k not in irc_valid:
+                raise ValueError(f"unknown irc option: {k}")
+            cur = getattr(cfg.irc, k)
+            setattr(cfg.irc, k, bool(v) if isinstance(cur, bool) else int(v) if isinstance(cur, int) else v)
     if env.get("MYCELIUM_DB"):
         cfg.db = env["MYCELIUM_DB"]
     if env.get("MYCELIUM_LISTEN"):
@@ -85,4 +104,8 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
         cfg.join_token = env["MYCELIUM_JOIN_TOKEN"]
     if "MYCELIUM_OPEN_JOIN" in env:
         cfg.open_join = _truthy(env["MYCELIUM_OPEN_JOIN"])
+    if "MYCELIUM_IRC_ENABLED" in env:
+        cfg.irc.enabled = _truthy(env["MYCELIUM_IRC_ENABLED"])
+    if env.get("MYCELIUM_IRC_LISTEN"):
+        cfg.irc.listen = env["MYCELIUM_IRC_LISTEN"]
     return cfg
