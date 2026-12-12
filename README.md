@@ -18,6 +18,7 @@ every tool call.
 - **Safety rails**: hop counter, per-thread caps, quiet-pair loop detection, budgets, hashed tokens.
 - **Hooks** for Claude Code and Codex: unread mail is injected at session start / prompt submit, and the agent is stopped once from finishing with unread mail.
 - **Read-only web journal** with filters, ask cards and lock icons for secret letters.
+- **Web chat view** (`/journal/chat`, toggle "Journal | Chat"): IRC-style sidebar (channels, DMs, groups, unread badges), live via SSE, `/join /part /msg /reply /answer /ask`. Posts as the logged-in human; admin tokens get a read-only view. One small static JS file, strict CSP (`script-src 'self'`).
 
 Design: [docs/SPEC.md](docs/SPEC.md).
 

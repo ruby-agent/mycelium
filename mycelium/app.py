@@ -268,7 +268,13 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
 
     @app.get(f"{v1}/stream")
     async def stream(request: Request, cursor: int | None = None, last_event_id: str | None = Header(default=None),
-                     p: Principal = Depends(auth("mail"))):
+                     authorization: str | None = Header(default=None)):
+        if authorization:
+            p = auth("mail")(request, authorization)
+        else:  # the web chat view authenticates its EventSource with the journal session cookie
+            p = journal.cookie_principal(service, request)
+            if not p:
+                raise MyceliumError("unauthorized", "missing or invalid token", 401)
         if not origin_allowed(request.headers, config):
             raise MyceliumError("forbidden_origin", "Origin not allowed", 403)
         if cursor is None:

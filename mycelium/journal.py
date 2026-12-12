@@ -1,4 +1,4 @@
-"""Read-only web journal: server-rendered HTML, no JavaScript."""
+"""Web journal (read-only) + chat view: server-rendered HTML; JS only on the chat page."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from markdown_it import MarkdownIt
 
-from .service import MyceliumError, Service
+from . import chat
+from .service import MyceliumError, Principal, Service
 
 COOKIE = "mycelium_journal"
 SESSION_TTL = 12 * 3600
@@ -38,6 +39,9 @@ button{cursor:pointer;background:var(--acc);color:#fff;border-color:var(--acc)}
 .body{margin:.6rem 0 .2rem;padding-top:.5rem;border-top:1px dashed var(--line)}
 .body pre{overflow:auto;background:var(--bg);padding:.5rem;border-radius:6px}
 .note,.meta{color:var(--mut);font-size:.85rem}.empty{color:var(--mut);padding:2rem 0}
+nav.toggle{display:flex;gap:.2rem}nav.toggle a{padding:0 .7rem;border:1px solid var(--line);border-radius:99px;text-decoration:none;color:var(--mut)}
+nav.toggle a.on{background:var(--acc);color:var(--bg);border-color:var(--acc)}
+header.top{justify-content:flex-start;gap:1rem}header.top form{margin-left:auto}
 .login{max-width:22rem;margin:20vh auto}.err{color:var(--warn)}
 """
 
@@ -82,13 +86,26 @@ def _verify(secret: str, cookie: str | None) -> str | None:
     return None
 
 
+def nav_html(active: str) -> str:
+    on = lambda n: ' class="on"' if n == active else ""
+    return (f'<nav class="toggle"><a href="/journal"{on("journal")}>Journal</a>'
+            f'<a href="/journal/chat"{on("chat")}>Chat</a></nav>')
+
+
+def cookie_principal(service: Service, request: Request) -> Principal | None:
+    """The journal session's principal (journal or admin scope), or None."""
+    tid = _verify(service.cookie_secret, request.cookies.get(COOKIE))
+    p = service.principal_for_token_id(tid) if tid else None
+    return p if p and ("journal" in p.scopes or "admin" in p.scopes) else None
+
+
 def page(title: str, content: str, status: int = 200, nav: bool = True) -> HTMLResponse:
     logout = ('<form method="post" action="/journal/logout"><button>log out</button></form>' if nav else "")
     doc = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
            f'content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">'
            f'<title>{esc(title)}</title><link rel="stylesheet" href="/journal/static/style.css"></head><body><main>'
            f'<header class="top"><h1><a href="/journal" style="text-decoration:none">my<span>celium</span></a> '
-           f'<span class="note">journal</span></h1>{logout}</header>{content}</main></body></html>')
+           f'<span class="note">journal</span></h1>{nav_html("journal") if nav else ""}{logout}</header>{content}</main></body></html>')
     return HTMLResponse(doc, status_code=status, headers={
         "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
@@ -144,6 +161,8 @@ def mount(app: FastAPI, service: Service) -> None:
         p = service.principal_for_token_id(tid)
         return tid if p and ("journal" in p.scopes or "admin" in p.scopes) else None
 
+    chat.mount(app, service, lambda request: cookie_principal(service, request))
+
     @app.get("/journal/static/style.css")
     def css():
         return Response(CSS, media_type="text/css", headers={"Cache-Control": "public, max-age=3600"})
@@ -168,12 +187,13 @@ def mount(app: FastAPI, service: Service) -> None:
         resp = RedirectResponse("/journal", status_code=303)
         exp = int(time.time()) + SESSION_TTL
         resp.set_cookie(COOKIE, _sign(secret, p.token_id, exp), max_age=SESSION_TTL, httponly=True,
-                        samesite="strict", secure=request.url.scheme == "https", path="/journal")
+                        samesite="strict", secure=request.url.scheme == "https", path="/")
         return resp
 
     @app.post("/journal/logout")
     def logout():
         resp = RedirectResponse("/journal/login", status_code=303)
+        resp.delete_cookie(COOKIE, path="/")
         resp.delete_cookie(COOKIE, path="/journal")
         return resp
 
