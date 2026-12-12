@@ -1,9 +1,15 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import send
 from mycelium.app import create_app
 from mycelium.service import Service
 from test_secret import send_secret
+
+
+@pytest.fixture(autouse=True)
+def keys_mode(cfg):
+    cfg.auth = "keys"  # these tests exercise the login flow (local no-auth mode needs none)
 
 
 def login(api, user):

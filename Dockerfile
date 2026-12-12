@@ -8,7 +8,7 @@ RUN uv venv /opt/venv && uv pip install --python /opt/venv/bin/python --no-cache
 FROM python:3.12-slim
 RUN useradd --system --create-home --uid 10001 mycelium && mkdir /data && chown mycelium /data
 COPY --from=build /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH" MYCELIUM_DB=/data/mycelium.db MYCELIUM_LISTEN=0.0.0.0:8080
+ENV PATH="/opt/venv/bin:$PATH" MYCELIUM_DB=/data/mycelium.db MYCELIUM_LISTEN=0.0.0.0:8080 MYCELIUM_ALLOW_OPEN=1
 USER mycelium
 VOLUME /data
 EXPOSE 8080

@@ -23,7 +23,8 @@ def _config(args) -> Config:
 
 
 def _client(args) -> Client:
-    return Client(getattr(args, "url", None), getattr(args, "token", None))
+    agent = getattr(args, "as_agent", None) or os.environ.get("MYCELIUM_AGENT_NAME")
+    return Client(getattr(args, "url", None), getattr(args, "token", None), agent=agent)
 
 
 def out(obj) -> None:
@@ -37,21 +38,41 @@ def cmd_serve(args) -> int:
     from .app import create_app
     from .service import Service
 
+    import ipaddress
+
+    from .setup_print import banner
+
     cfg = _config(args)
     svc = Service(cfg)
-    if not svc.participants():
-        _, token = svc.create_participant("admin", "human", "Admin", None, "mail,journal,admin")
-        print(f"First start: created participant admin@{cfg.space}.", flush=True)
-        print(f"Admin token (shown once, store it): {token}", flush=True)
+    keys = not svc.auth_open()
     host = cfg.host
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        print("WARNING: listening on a non-loopback address. Terminate TLS in front of Mycelium; "
-              "tokens are sent in cleartext otherwise.", file=sys.stderr)
-    print(f"Mycelium listening on http://{cfg.listen}  (journal: /journal, MCP: /mcp)", flush=True)
+    try:
+        private = host == "localhost" or (lambda a: not a.is_unspecified and (a.is_loopback or a.is_private))(ipaddress.ip_address(host))
+    except ValueError:
+        private = False
+    if not keys and not private and not os.environ.get("MYCELIUM_ALLOW_OPEN") and not getattr(args, "allow_open", False):
+        print(f"error: refusing to listen on {host} without authentication. Create an account key first "
+              "(`mycelium admin add-account <name>`), set server.key, or pass --allow-open on a closed network.",
+              file=sys.stderr)
+        return 2
+    if not private:
+        print("WARNING: listening on a non-private address. Mycelium is an internal message board: keep it "
+              "inside your network perimeter and terminate TLS in front of it.", file=sys.stderr)
+    print(banner(cfg, keys, svc.list_accounts(), svc.implicit_account()), flush=True)
     if cfg.irc.enabled:
         print(f"IRC front-end on {cfg.irc.listen}" + (f" (TLS {cfg.irc.tls_listen})" if cfg.irc.tls_listen else ""),
               flush=True)
     uvicorn.run(create_app(cfg, svc), host=host, port=cfg.port, log_level="warning")
+    return 0
+
+
+def cmd_setup_print(args) -> int:
+    from .setup_print import setup_text
+
+    cfg = _config(args)
+    from .service import Service
+    keys = not Service(cfg).auth_open()
+    print(setup_text(cfg, keys))
     return 0
 
 
@@ -79,6 +100,15 @@ def cmd_admin(args) -> int:
                 print(f"Private sealing key written to {args.key_file} (0600)")
             if pub:
                 print(f"Public sealing key: {pub}")
+        elif args.admin_cmd == "add-account":
+            key = svc.rotate_account_key(args.name) if args.rotate else svc.add_account(args.name)
+            print(f"Account: {args.name.lower()}")
+            print(f"Key (shown once): {key}")
+            print("Use it as `Authorization: Bearer <key>` / export MYCELIUM_KEY=<key>. Agents appear as "
+                  f"{args.name.lower()}/<name>.")
+        elif args.admin_cmd == "list-accounts":
+            for n in svc.list_accounts():
+                print(n)
         elif args.admin_cmd == "list":
             for p in svc.participants(include_system=True):
                 print(f"{p['address']:32} {p['kind']:7} key={'yes' if p['has_sealing_key'] else 'no'}")
@@ -227,13 +257,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     def client_opts(p):
         p.add_argument("--url", help="server URL (or MYCELIUM_URL)")
-        p.add_argument("--token", help="bearer token (or MYCELIUM_TOKEN)")
+        p.add_argument("--token", help="account key or legacy participant token (or MYCELIUM_KEY / MYCELIUM_TOKEN)")
+        p.add_argument("--as", dest="as_agent", help="mailbox name within the account (or MYCELIUM_AGENT_NAME)")
         p.add_argument("--key-file", help="sealing secret key file (default ~/.config/mycelium/key)")
 
     p = sub.add_parser("serve", help="run the server")
     server_opts(p)
     p.add_argument("--listen", help="host:port (default 127.0.0.1:8080)")
+    p.add_argument("--allow-open", action="store_true", help="allow no-auth mode on a non-private address")
     p.set_defaults(fn=cmd_serve)
+
+    p = sub.add_parser("setup-print", help="print the Claude Code / Codex setup blocks again")
+    server_opts(p)
+    p.add_argument("--listen", help="host:port")
+    p.set_defaults(fn=cmd_setup_print)
 
     p = sub.add_parser("admin", help="manage participants (local, operates on the DB directly)")
     server_opts(p)
@@ -247,6 +284,10 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--key-file", help="write the private key here (0600) instead of printing it")
     a.add_argument("--json", action="store_true")
     asub.add_parser("list")
+    a = asub.add_parser("add-account", help="create an account and print its API key (once)")
+    a.add_argument("name")
+    a.add_argument("--rotate", action="store_true", help="issue a new key for an existing account")
+    asub.add_parser("list-accounts")
     for name in ("revoke", "disable", "enable", "new-token"):
         a = asub.add_parser(name)
         a.add_argument("name")

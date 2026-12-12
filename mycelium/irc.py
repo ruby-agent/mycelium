@@ -353,6 +353,12 @@ class Session:
     async def authenticate(self, secret: str | None, nick: str | None, sasl: bool = False) -> None:
         """Sets self.p (and self.new_token on a fresh registration). Raises MyceliumError."""
         cfg = self.svc.config
+        acct = await asyncio.to_thread(self.svc.account_for_credentials, secret)
+        if acct:  # account key, or local no-auth mode: the nick is a human mailbox `<account>/<nick>`
+            if not nick:
+                raise MyceliumError("name_required", "send NICK before authenticating", 400)
+            self.p = await asyncio.to_thread(self.svc.mailbox, acct, nick, "human")
+            return
         if secret is None and not cfg.open_join:
             raise MyceliumError("unauthorized", "password required: PASS <personal token or join token>", 401)
         is_join = (secret is None) or bool(

@@ -30,6 +30,16 @@ async function hostFor(p: Api, opts: Parameters<typeof connectorWithHost>[2] = {
 }
 
 describe('mycelium-mcpl', () => {
+  it('local no-auth mode: MYCELIUM_AGENT_NAME alone identifies the mailbox', async () => {
+    const name = uniq('agentx');
+    const h = await connectorWithHost(server, '', { env: { MYCELIUM_AGENT_NAME: name } });
+    hosts.push(h);
+    await until('registration', () => h.registers.length > 0);
+    await until('stream connected', async () => (await h.call('mycelium_status')).streamConnected);
+    const dir = await fetch(`${server.url}/v1/directory`, { headers: { 'X-Mycelium-Agent': 'viewer' } }).then((r) => r.json()) as any;
+    assert.ok(dir.participants.some((x: any) => x.name.endsWith(`/${name}`)));
+  });
+
   it('registers dm, asks and one channel per subscription', async () => {
     const { alice, bob } = await pair();
     const ch = uniq('lab');

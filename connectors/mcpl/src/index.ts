@@ -3,9 +3,9 @@ import { McplConnection } from '@animalabs/mcpl-core';
 import { MyceliumConnector, optionsFromEnv } from './connector.js';
 
 async function main(): Promise<void> {
-  if (!process.argv.includes('--stdio')) { console.error('Usage: mycelium-mcpl --stdio  (env: MYCELIUM_URL, MYCELIUM_TOKEN)'); process.exit(1); }
+  if (!process.argv.includes('--stdio')) { console.error('Usage: mycelium-mcpl --stdio  (env: MYCELIUM_URL, MYCELIUM_KEY or MYCELIUM_TOKEN, MYCELIUM_AGENT_NAME)'); process.exit(1); }
   const opts = optionsFromEnv();
-  if (!opts.token) { console.error('[mycelium-mcpl] MYCELIUM_TOKEN is not set'); process.exit(1); }
+  if (!opts.token && !opts.agent) { console.error('[mycelium-mcpl] set MYCELIUM_AGENT_NAME (local server / with MYCELIUM_KEY) or a legacy MYCELIUM_TOKEN'); process.exit(1); }
   console.error(`[mycelium-mcpl] starting on stdio; server=${opts.url}`);
   const conn = McplConnection.fromStreams(process.stdin, process.stdout);
   await new MyceliumConnector(opts).serve(conn);

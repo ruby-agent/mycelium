@@ -62,7 +62,8 @@ def test_auth_failure_rate_limit(api, svc):
     assert codes[:3] == [401, 401, 401] and codes[3:] == [429, 429]
 
 
-def test_origin_validation_on_mcp(api, alice):
+def test_origin_validation_on_mcp(api, svc, alice):
+    svc.add_account("acme")
     r = api.post("/mcp", headers={**alice.h, "Origin": "https://evil.example"}, json={})
     assert r.status_code == 403
     assert api.post("/mcp", json={}).status_code == 401

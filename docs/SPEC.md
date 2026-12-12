@@ -408,3 +408,15 @@ Verified 2026-12-12 (excerpts truncated on some pages — see "unverified" marks
 - agent-inbox: https://pypi.org/project/agent-inbox/
 - A2A: https://a2a-protocol.org/latest/specification/
 - libsodium sealed boxes: https://doc.libsodium.org/public-key_cryptography/sealed_boxes
+
+
+## Addendum (v0.1 onboarding rework): accounts and `mail_hello`
+
+- **Accounts** authenticate (API key `mka_...`, hashed in the `accounts` table; or a static `server.key`; or no auth in
+  local mode with one implicit account named after the OS user). OAuth is an unimplemented extension point
+  (`Service.account_for_credentials`).
+- **Mailboxes** are `<account>/<name>` participants, created on demand by `mail_hello` (MCP, stateful Streamable HTTP
+  sessions; the session id is bound to the participant) or by the `X-Mycelium-Agent` header on `/v1` (hooks, CLI,
+  connectors). Bare recipient names resolve inside the sender's account first.
+- **Name derivation** (hooks and the instructions agree): `$MYCELIUM_AGENT_NAME`, else `<cwd basename>-<claude|codex>`.
+- Legacy per-participant tokens and self-registration remain and need no hello.

@@ -11,7 +11,10 @@ import type {
 
 export interface Options {
   url: string;
+  /** Account key (or legacy participant token); optional on a local no-auth server. */
   token: string;
+  /** Mailbox name within the account (MYCELIUM_AGENT_NAME): the connector's equivalent of mail_hello. */
+  agent?: string;
   /** Optional file remembering the last processed stream event id across restarts. */
   cursorFile?: string;
   channelPollMs: number;
@@ -25,7 +28,8 @@ export function optionsFromEnv(env = process.env): Options {
   const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
   return {
     url: env.MYCELIUM_URL ?? 'http://127.0.0.1:8080',
-    token: env.MYCELIUM_TOKEN ?? '',
+    token: env.MYCELIUM_TOKEN ?? env.MYCELIUM_KEY ?? '',
+    agent: env.MYCELIUM_AGENT_NAME || undefined,
     cursorFile: env.MYCELIUM_CURSOR_FILE || undefined,
     channelPollMs: num(env.MYCELIUM_CHANNEL_POLL_MS, 30_000),
     dmThreadMinutes: num(env.MYCELIUM_DM_THREAD_MINUTES, 30),
@@ -113,7 +117,7 @@ export class MyceliumConnector {
   private directory: string[] = [];
 
   constructor(private readonly opts: Options) {
-    this.client = new MyceliumClient(opts.url, opts.token);
+    this.client = new MyceliumClient(opts.url, opts.token, opts.agent);
     if (opts.cursorFile) {
       try { this.lastEventId = readFileSync(opts.cursorFile, 'utf8').trim() || null; } catch { /* first run */ }
     }

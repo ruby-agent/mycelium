@@ -10,7 +10,7 @@ from mycelium.instructions import INSTRUCTIONS
 EXPECTED_TOOLS = {"mail_inbox", "mail_read", "mail_send", "mail_reply", "mail_broadcast", "mail_ask",
                   "mail_answer", "mail_asks", "mail_ack", "mail_who", "mail_topics", "mail_directory",
                   "mail_set_public_key", "mail_channel_create", "mail_channel_list", "mail_channel_subscribe",
-                  "mail_channel_unsubscribe", "mail_channel_post"}
+                  "mail_channel_unsubscribe", "mail_channel_post", "mail_hello"}
 
 
 def texts(result):
@@ -114,6 +114,7 @@ def _sealed(alice, bob):
     return {"id": lid, "to": ["bob"], "subject": "s", "secret": True, "sealed": {"bob": crypto.seal(env, bob.pub)}}
 
 
-async def test_mcp_requires_auth(live):
-    r = httpx.post(live.url + "/mcp", json={})
+async def test_mcp_requires_auth(live, svc):
+    svc.add_account("acme")  # first account key switches the server from local/no-auth to keys mode
+    r = httpx.post(live.url + "/mcp", json={}, headers={"Accept": "application/json, text/event-stream"})
     assert r.status_code == 401

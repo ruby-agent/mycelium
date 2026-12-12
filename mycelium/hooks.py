@@ -33,6 +33,29 @@ def state_dir() -> Path:
     return Path(base) / "mycelium" / "hooks"
 
 
+TOOL_SHORT = {"claude-code": "claude", "claude": "claude", "codex": "codex"}
+
+
+def derive_name(agent: str, payload: dict | None = None, env: dict | None = None) -> str:
+    """Mailbox name for hooks: $MYCELIUM_AGENT_NAME, else '<project dir name>-<claude|codex>'.
+
+    The MCP instructions tell the agent to use the same derivation for mail_hello, so both agree.
+    """
+    env = os.environ if env is None else env
+    explicit = (env.get("MYCELIUM_AGENT_NAME") or "").strip()
+    if explicit:
+        return _slug(explicit)
+    proj = (payload or {}).get("cwd") or env.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    base = Path(str(proj)).name or "home"
+    tool = TOOL_SHORT.get(agent, _slug(agent))
+    return _slug(f"{base}-{tool}")
+
+
+def _slug(text: str) -> str:
+    s = re.sub(r"[^a-z0-9._-]+", "-", text.lower()).strip("-._")
+    return (s or "agent")[:64].strip("-._") or "agent"
+
+
 def _state_file(agent: str, session_id: str) -> Path:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "nosession")[:100]
     return state_dir() / f"{agent}-{safe}.json"
@@ -51,7 +74,8 @@ def handle(agent: str, event: str, payload: dict, client: Any) -> dict | None:
 
     if ev == "sessionstart":
         u = client.get("/unread")
-        text = f"[mycelium] You are {u['participant']}. {SHORT_REMINDER}"
+        text = (f"[mycelium] Your mailbox is {u['participant']}. When you use the Mycelium MCP tools, call "
+                f"mail_hello(name=\"{u['participant'].split('@')[0].split('/')[-1]}\") first. {SHORT_REMINDER}")
         tail = format_tail(u)
         return _context(name, text + (" " + tail if tail else ""))
 
@@ -102,7 +126,7 @@ def run(agent: str, event: str, stdin_text: str | None = None, client: Any = Non
             payload = {}
         owned = client is None
         if owned:
-            client = Client(timeout=HOOK_TIMEOUT_S)
+            client = Client(timeout=HOOK_TIMEOUT_S, agent=derive_name(agent, payload))
         try:
             out = handle(agent, event, payload, client)
         finally:

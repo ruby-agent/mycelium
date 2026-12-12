@@ -96,7 +96,9 @@ def cookie_principal(service: Service, request: Request) -> Principal | None:
     """The journal session's principal (journal or admin scope), or None."""
     tid = _verify(service.cookie_secret, request.cookies.get(COOKIE))
     p = service.principal_for_token_id(tid) if tid else None
-    return p if p and ("journal" in p.scopes or "admin" in p.scopes) else None
+    if p and ("journal" in p.scopes or "admin" in p.scopes):
+        return p
+    return service.local_human()  # local no-auth mode: no login needed
 
 
 def page(title: str, content: str, status: int = 200, nav: bool = True) -> HTMLResponse:
@@ -156,10 +158,11 @@ def mount(app: FastAPI, service: Service) -> None:
 
     def viewer(request: Request) -> str | None:
         tid = _verify(secret, request.cookies.get(COOKIE))
-        if not tid:
-            return None
-        p = service.principal_for_token_id(tid)
-        return tid if p and ("journal" in p.scopes or "admin" in p.scopes) else None
+        p = service.principal_for_token_id(tid) if tid else None
+        if p and ("journal" in p.scopes or "admin" in p.scopes):
+            return tid
+        lh = service.local_human()
+        return f"p:{lh.participant_id}" if lh else None
 
     chat.mount(app, service, lambda request: cookie_principal(service, request))
 
@@ -170,8 +173,9 @@ def mount(app: FastAPI, service: Service) -> None:
     def login_page(err: str = "", status: int = 200):
         msg = f'<p class="err">{esc(err)}</p>' if err else ""
         return page("Journal login", f'<form class="login" method="post" action="/journal/login">'
-                    f'<p>Enter a token with journal access.</p>{msg}'
-                    f'<input type="password" name="token" placeholder="token" autofocus required style="width:100%">'
+                    f'<p>Enter your account key (or a token with journal access).</p>{msg}'
+                    f'<input type="password" name="token" placeholder="account key" autofocus required style="width:100%">'
+                    f'<input name="name" placeholder="your name (default: human)" style="width:100%">'
                     f'<p><button>Open journal</button></p></form>', status, nav=False)
 
     @app.get("/journal/login")
@@ -179,14 +183,21 @@ def mount(app: FastAPI, service: Service) -> None:
         return login_page()
 
     @app.post("/journal/login")
-    def login(request: Request, token: str = Form("")):
+    def login(request: Request, token: str = Form(""), name: str = Form("")):
+        ip = request.client.host if request.client else None
         try:
-            p = service.authenticate(token, request.client.host if request.client else None, "journal")
+            try:
+                p = service.authenticate(token, ip, "journal")
+            except MyceliumError as e:
+                acct = service.account_for_credentials(token) if token and e.status == 401 else None
+                if not acct:
+                    raise
+                p = service.mailbox(acct, name.strip() or "human", "human")  # account key: a human mailbox in it
         except MyceliumError as e:
             return login_page("Invalid token or no journal access." if e.status != 429 else e.message, e.status)
         resp = RedirectResponse("/journal", status_code=303)
         exp = int(time.time()) + SESSION_TTL
-        resp.set_cookie(COOKIE, _sign(secret, p.token_id, exp), max_age=SESSION_TTL, httponly=True,
+        resp.set_cookie(COOKIE, _sign(secret, p.token_id or f"p:{p.participant_id}", exp), max_age=SESSION_TTL, httponly=True,
                         samesite="strict", secure=request.url.scheme == "https", path="/")
         return resp
 

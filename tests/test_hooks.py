@@ -120,5 +120,6 @@ def test_cli_hook_entrypoint_reads_env_and_stdin(live, alice, bob, monkeypatch, 
     assert json.loads(capsys.readouterr().out)["decision"] == "block"
     monkeypatch.delenv("MYCELIUM_TOKEN")
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
-    assert cli.main(["hook", "codex", "SessionStart"]) == 0  # no token: silent, exit 0
-    assert capsys.readouterr().out == ""
+    monkeypatch.setenv("MYCELIUM_AGENT_NAME", "hooky")
+    assert cli.main(["hook", "codex", "SessionStart"]) == 0  # local mode: no token needed, mailbox by name
+    assert "mail_hello" in capsys.readouterr().out

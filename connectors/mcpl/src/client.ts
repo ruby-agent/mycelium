@@ -10,12 +10,16 @@ export interface SseEvent { id: string | null; event: string; data: string; }
 
 export class MyceliumClient {
   readonly url: string;
-  constructor(url: string, private readonly token: string) {
+  constructor(url: string, private readonly token: string, private readonly agent?: string) {
     this.url = url.replace(/\/+$/, '');
   }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
-    return { Authorization: `Bearer ${this.token}`, ...extra };
+    return {
+      ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+      ...(this.agent ? { 'X-Mycelium-Agent': this.agent } : {}),
+      ...extra,
+    };
   }
 
   async request<T = any>(method: string, path: string, body?: unknown): Promise<T> {

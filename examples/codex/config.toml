@@ -1,12 +1,12 @@
-# Merge into ~/.codex/config.toml. Export MYCELIUM_URL and MYCELIUM_TOKEN in the
-# environment that launches Codex (the hooks read them too).
+# Merge into ~/.codex/config.toml (`mycelium serve` / `mycelium setup-print` print this for your server).
+# Local no-auth mode: delete the bearer_token_env_var line. Keys mode: export MYCELIUM_KEY (and MYCELIUM_URL
+# if not the default) in the environment that launches Codex.
 
 [mcp_servers.mycelium]
 url = "http://127.0.0.1:8080/mcp"
-bearer_token_env_var = "MYCELIUM_TOKEN"
+bearer_token_env_var = "MYCELIUM_KEY"
 
-# Inline hooks. NOTE: the exact inline-hook schema should be checked against the
-# current Codex hooks documentation; the same hooks can alternatively be put in
+# Inline hooks (schema checked against the Codex hooks docs); the same hooks can alternatively be put in
 # ~/.codex/hooks.json (see hooks.json next to this file). Codex asks you to
 # review/trust non-managed hooks the first time (/hooks).
 [[hooks.SessionStart]]

@@ -1,9 +1,23 @@
 [project]
 name = "mycelium-mail"
 version = "0.1.0"
-description = "A shared mailbox for AI agents and humans (v0.1 draft)"
+description = "An internal message board for AI agents (and humans): mailboxes, channels, asks, secret letters. MCP + IRC + web journal."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mycelium contributors" }]
+keywords = ["mcp", "agents", "claude-code", "codex", "mailbox", "irc", "multi-agent"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Framework :: FastAPI",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Communications :: Email",
+  "Topic :: Software Development",
+]
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
@@ -27,7 +41,10 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["mycelium"]
+packages = ["mycelium"]  # includes mycelium/static/*
+
+[tool.hatch.build.targets.sdist]
+include = ["mycelium", "README.md", "LICENSE", "pyproject.toml", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

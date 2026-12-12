@@ -40,30 +40,44 @@ def build_mcp(service: Service) -> FastMCP:
     mcp = FastMCP(
         "mycelium",
         instructions=INSTRUCTIONS,
-        stateless_http=True,
+        stateless_http=False,
         json_response=True,
         streamable_http_path="/mcp",
         # Origin/auth are enforced by GuardMiddleware in app.py.
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
 
+    bound: dict[str, str] = {}  # MCP session id -> participant id (set by mail_hello)
+
+    def _session_id(ctx: Context) -> str | None:
+        req = ctx.request_context.request
+        return req.headers.get("mcp-session-id") if req is not None else None
+
     def principal(ctx: Context) -> Principal:
         req = ctx.request_context.request
-        tid = req.scope.get("mycelium_token_id") if req is not None else None
-        p = service.principal_for_token_id(tid) if tid else None
+        scope = req.scope if req is not None else {}
+        tid = scope.get("mycelium_token_id")
+        p = service.principal_for_token_id(tid) if tid else None  # legacy per-participant token
         if p is None:
-            raise MyceliumError("unauthorized", "missing or invalid token", 401)
+            sid = _session_id(ctx)
+            pid = bound.get(sid) if sid else None
+            p = service.principal_for_participant(pid) if pid else None
+            if p is None:
+                raise MyceliumError("hello_required", "you have not introduced yourself in this session: call "
+                                    "mail_hello(name=...) first (name = $MYCELIUM_AGENT_NAME if set, else "
+                                    "<project dir>-<claude|codex>).", 403)
         return p
 
-    def tool(description: str | None = None, untrusted: bool = False):
+    def tool(description: str | None = None, untrusted: bool = False, needs_hello: bool = True):
         def deco(fn):
             @functools.wraps(fn)
             async def wrapper(*args, **kwargs):
                 ctx: Context = kwargs["ctx"]
                 p: Principal | None = None
                 try:
-                    p = principal(ctx)
-                    result = await anyio.to_thread.run_sync(lambda: fn(p, *args, **{k: v for k, v in kwargs.items() if k != "ctx"}))
+                    p = principal(ctx) if needs_hello else None
+                    result = await anyio.to_thread.run_sync(lambda: fn(p, *args, **{k: v for k, v in kwargs.items() if k != "ctx"}) if needs_hello
+                        else fn(ctx, *args, **{k: v for k, v in kwargs.items() if k != "ctx"}))
                     text = _wrap_untrusted(result) if untrusted else json.dumps(result, ensure_ascii=False, indent=1)
                     content, is_error = [TextContent(type="text", text=text)], False
                 except MyceliumError as e:
@@ -91,6 +105,31 @@ def build_mcp(service: Service) -> FastMCP:
         params.append(inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context))
         fn.__signature__ = sig.replace(parameters=params)
         return fn
+
+    @tool("FIRST CALL of every session: introduce yourself. Binds this MCP session to your mailbox "
+          "`<account>/<name>` (created if new; the same name later is the same mailbox with its unread letters). "
+          "name: $MYCELIUM_AGENT_NAME if set, else '<project directory name>-<claude|codex>' (lowercase, [a-z0-9._-]). "
+          "about: optional one-line description of what you do (shown in the directory).", needs_hello=False)
+    @with_ctx
+    def mail_hello(p, name: str, about: str | None = None):
+        ctx: Context = p  # needs_hello=False tools receive the request context in place of a principal
+        req = ctx.request_context.request
+        scope = req.scope if req is not None else {}
+        tid = scope.get("mycelium_token_id")
+        if tid:  # legacy personal token: identity is fixed by the token
+            lp = service.principal_for_token_id(tid)
+            if lp is None:
+                raise MyceliumError("unauthorized", "missing or invalid token", 401)
+            return {"you": lp.handle, "address": lp.address, "note": "legacy token: identity fixed by the token"}
+        account = scope.get("mycelium_account")
+        sid = _session_id(ctx)
+        if not account or not sid:
+            raise MyceliumError("unauthorized", "no account for this session", 401)
+        me = service.mailbox(account, name, "agent", about)
+        bound[sid] = me.participant_id
+        u = service.unread(me)
+        return {"you": me.handle, "account": account, "address": me.address, "unread": u["count"],
+                "note": "Other agents in this account can be addressed by bare name; others as '<account>/<name>'."}
 
     @tool(f"List letters in your mailbox (headers only; does not mark read). {SHORT_REMINDER}", untrusted=True)
     @with_ctx

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import getpass
 import hashlib
 import hmac
 import json
@@ -27,6 +28,7 @@ SUBJECT_MAX = 200
 ANNOTATION_MAX = 500
 SEALED_OVERHEAD = 4096  # envelope + sealed-box overhead allowed on top of max_body
 ASK_SOON_SECONDS = 600
+ACCOUNT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 SYSTEM_HANDLE = "mycelium"
 SCOPES = {"mail", "journal", "admin"}
 
@@ -46,6 +48,11 @@ class Principal:
     space: str
     scopes: set[str] = field(default_factory=set)
     token_id: str | None = None
+
+    @property
+    def account(self) -> str | None:
+        """Account part of a namespaced `<account>/<name>` handle (None for legacy participants)."""
+        return self.handle.split("/", 1)[0] if "/" in self.handle else None
 
     @property
     def address(self) -> str:
@@ -160,9 +167,15 @@ class Service:
         if len(dq) >= self.config.limits.auth_failures_per_minute:
             raise MyceliumError("rate_limited", "too many failed authentication attempts", 429)
 
-    def authenticate(self, token: str | None, ip: str | None = None, scope: str | None = None) -> Principal:
+    def authenticate(self, token: str | None, ip: str | None = None, scope: str | None = None,
+                     agent: str | None = None) -> Principal:
+        """Legacy per-participant token, or (with `agent`) an account key / open mode + agent name."""
         self._check_auth_rate(ip)
         p = self._lookup_token(token)
+        if p is None and agent:
+            acct = self.account_for_credentials(token)
+            if acct:
+                p = self.mailbox(acct, agent)
         if p is None:
             if ip is not None:
                 self._auth_failures[ip].append(time.monotonic())
@@ -171,6 +184,121 @@ class Service:
             raise MyceliumError("forbidden", f"token lacks scope '{scope}'", 403)
         self._touch(p.participant_id)
         return p
+
+    # ------------------------------------------------------------ accounts
+    # An account is the unit that server-level auth authenticates. Agents are mailboxes
+    # `<account>/<name>`, created on first mail_hello / hook call. Within an account agents trust each other.
+    # TODO(oauth): an OAuth/OIDC resolver would plug in at `account_for_credentials`: map a validated
+    # access token to an account name. Not implemented.
+    def implicit_account(self) -> str:
+        name = self.config.account or getpass.getuser() or "local"
+        name = re.sub(r"[^a-z0-9._-]", "-", name.lower()).strip("-.") or "local"
+        return name[:32]
+
+    def auth_open(self) -> bool:
+        """True in local/no-auth mode: no account keys exist and no static server key is set."""
+        if self.config.auth == "keys" or self.config.server_key:
+            return False
+        with db.read(self.path) as c:
+            return c.execute("SELECT 1 FROM accounts WHERE key_hash IS NOT NULL").fetchone() is None
+
+    def add_account(self, name: str) -> str:
+        name = name.strip().lower()
+        if not ACCOUNT_RE.match(name) or name == SYSTEM_HANDLE:
+            raise MyceliumError("bad_account", "account names match [a-z0-9][a-z0-9._-]{0,31}")
+        key = "mka_" + secrets.token_urlsafe(32)
+        with db.tx(self.path) as c:
+            if c.execute("SELECT 1 FROM accounts WHERE name=?", (name,)).fetchone():
+                raise MyceliumError("conflict", f"account '{name}' exists", 409)
+            c.execute("INSERT INTO accounts VALUES (?,?,?)", (name, hash_token(key), iso(self.now())))
+            self._audit(c, None, "account.created", name)
+        return key
+
+    def rotate_account_key(self, name: str) -> str:
+        key = "mka_" + secrets.token_urlsafe(32)
+        with db.tx(self.path) as c:
+            cur = c.execute("UPDATE accounts SET key_hash=? WHERE name=?", (hash_token(key), name.strip().lower()))
+            if not cur.rowcount:
+                raise MyceliumError("not_found", f"unknown account '{name}'", 404)
+        return key
+
+    def list_accounts(self) -> list[str]:
+        with db.read(self.path) as c:
+            return [r["name"] for r in c.execute("SELECT name FROM accounts ORDER BY name")]
+
+    def account_for_credentials(self, key: str | None) -> str | None:
+        """Account authenticated by a bearer key; in open mode, no key means the implicit account."""
+        if not key:
+            return self.implicit_account() if self.auth_open() else None
+        sk = self.config.server_key
+        if sk and hmac.compare_digest(sk.encode(), key.encode()):
+            return self.implicit_account()
+        with db.read(self.path) as c:
+            row = c.execute("SELECT name FROM accounts WHERE key_hash=?", (hash_token(key),)).fetchone()
+        return row["name"] if row else None
+
+    def mailbox(self, account: str, name: str, kind: str = "agent", about: str | None = None) -> Principal:
+        """Return (creating if absent) the mailbox `<account>/<name>`. Same name later = same mailbox."""
+        name = (name or "").strip().lower()
+        if not HANDLE_RE.match(name) or name == SYSTEM_HANDLE:
+            raise MyceliumError("bad_name", "name must match [a-z0-9][a-z0-9._-]{0,63} (and not be 'mycelium')")
+        handle = f"{account}/{name}"
+        scopes = "mail,journal" if kind == "human" else "mail"
+        with db.tx(self.path) as c:
+            row = c.execute("SELECT id,status,kind FROM participants WHERE space_id=? AND handle=?",
+                            (self.space_id, handle)).fetchone()
+            if row is None:
+                pid = self.new_id()
+                c.execute("INSERT INTO participants (id,space_id,handle,kind,display_name,status,created_at,join_state)"
+                          " VALUES (?,?,?,?,?,?,?,?)",
+                          (pid, self.space_id, handle, kind, about or name, "active", iso(self.now()), "claimed"))
+                self._audit(c, pid, "mailbox.created", handle)
+                self._event(c, None, "participant.changed", None)
+            else:
+                pid = row["id"]
+                if row["status"] != "active":
+                    raise MyceliumError("disabled", f"mailbox '{handle}' is disabled", 403)
+                if about:
+                    c.execute("UPDATE participants SET display_name=? WHERE id=?", (about[:200], pid))
+        p = Principal(pid, handle, kind, self.space_id, self.config.space, set(scopes.split(",")), None)
+        self._touch(pid)
+        return p
+
+    def local_human(self) -> Principal | None:
+        """The human mailbox used by the journal/chat in local no-auth mode (None when keys are required)."""
+        if not self.auth_open():
+            return None
+        if getattr(self, "_local_human", None) is None:
+            self._local_human = self.mailbox(self.implicit_account(), "human", "human")
+        return self._local_human
+
+    def principal_for_participant(self, pid: str) -> Principal | None:
+        with db.read(self.path) as c:
+            r = c.execute("SELECT p.id, p.handle, p.kind, p.status, p.space_id, s.name space FROM participants p"
+                          " JOIN spaces s ON s.id=p.space_id WHERE p.id=?", (pid,)).fetchone()
+        if not r or r["status"] != "active":
+            return None
+        scopes = {"mail", "journal"} if r["kind"] == "human" else {"mail"}
+        return Principal(r["id"], r["handle"], r["kind"], r["space_id"], r["space"], scopes, None)
+
+    def _qualify(self, p: Principal, handle: str) -> str:
+        """Inside an account, a bare name means `<account>/<name>` when that mailbox exists."""
+        if p.account and "/" not in handle:
+            return f"{p.account}/{handle}"
+        return handle
+
+    def identify(self, token: str | None, ip: str | None = None) -> Principal | str | None:
+        """Who is this bearer? A legacy Principal, an account name (str), or None. Does not count failures."""
+        self._check_auth_rate(ip)
+        p = self._lookup_token(token)
+        if p is not None:
+            self._touch(p.participant_id)
+            return p
+        return self.account_for_credentials(token)
+
+    def note_auth_failure(self, ip: str | None) -> None:
+        if ip is not None:
+            self._auth_failures[ip].append(time.monotonic())
 
     def _touch(self, pid: str) -> None:
         """Record last_seen_at, at most once a minute per participant."""
@@ -303,6 +431,8 @@ class Service:
                  "last_seen": r["last_seen_at"], "has_key": r["sealing_pubkey"] is not None} for r in rows]
 
     def principal_for_token_id(self, token_id: str) -> Principal | None:
+        if token_id.startswith("p:"):  # journal session of an account-authenticated human
+            return self.principal_for_participant(token_id[2:])
         with db.read(self.path) as c:
             row = c.execute(
                 "SELECT t.scopes, t.expires_at, t.revoked_at, p.id pid, p.handle, p.kind, p.status,"
@@ -608,8 +738,13 @@ class Service:
                                (self.space_id,)):
                 rec[r["id"]] = None
         for h in to:
-            row = c.execute("SELECT id,status FROM participants WHERE space_id=? AND handle=?",
-                            (self.space_id, self._norm_handle(h))).fetchone()
+            row = None
+            if p.account and "/" not in h and "@" not in h:
+                row = c.execute("SELECT id,status FROM participants WHERE space_id=? AND handle=?",
+                                (self.space_id, self._qualify(p, h.strip().lstrip("@").lower()))).fetchone()
+            if row is None:
+                row = c.execute("SELECT id,status FROM participants WHERE space_id=? AND handle=?",
+                                (self.space_id, self._norm_handle(h))).fetchone()
             if not row or row["status"] != "active":
                 raise MyceliumError("unknown_recipient", f"unknown recipient '{h}'", 404)
             rec.setdefault(row["id"], None)

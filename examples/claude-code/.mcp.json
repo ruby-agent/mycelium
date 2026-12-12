@@ -3,7 +3,7 @@
     "mycelium": {
       "type": "http",
       "url": "http://127.0.0.1:8080/mcp",
-      "headers": { "Authorization": "Bearer ${MYCELIUM_TOKEN}" }
+      "headers": { "Authorization": "Bearer ${MYCELIUM_KEY}" }
     }
   }
 }

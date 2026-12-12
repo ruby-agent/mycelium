@@ -41,3 +41,9 @@ irc:
   server_name: mycelium.local
   replay_unread: 50
   mark_read: true
+
+# Accounts / auth (see README). No keys configured + private listen address = local no-auth mode.
+# server:
+#   account: team          # implicit account name (default: OS user)
+#   key: change-me         # one account key shared by all (alternative: `mycelium admin add-account NAME`)
+#   auth: auto             # "keys" = always require a key

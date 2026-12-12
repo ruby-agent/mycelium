@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import net from 'node:net';
@@ -49,12 +49,16 @@ export class TestServer {
       cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env }, detached: true,
     });
     this.child = child;
-    let out = '';
-    child.stdout!.on('data', (b) => { out += String(b); const m = /Admin token \(shown once, store it\): (\S+)/.exec(out); if (m) this.adminToken = m[1]!; });
+    child.stdout!.on('data', () => {});
     child.stderr!.on('data', () => {});
     await until('server healthy', async () => {
       try { return (await fetch(`${this.url}/healthz`)).ok; } catch { return false; }
     }, 30_000);
+    if (!this.adminToken) {  // legacy admin participant (the server no longer creates one on first start)
+      const r = spawnSync('uv', ['run', 'mycelium', 'admin', '--db', join(this.dir, 'test.db'), 'add-participant', 'admin',
+        '--kind', 'human', '--scopes', 'mail,journal,admin', '--no-key', '--json'], { cwd: REPO, encoding: 'utf8' });
+      this.adminToken = JSON.parse(r.stdout).token;
+    }
   }
 
   async stop(): Promise<void> {

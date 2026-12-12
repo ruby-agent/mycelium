@@ -49,6 +49,9 @@ class Config:
     show_bodies: bool = True  # journal.show_bodies
     join_token: str | None = None  # server.join_token: shared secret for MCP auto-registration
     open_join: bool = False  # server.open_join: anyone who can reach /mcp may register (private networks only)
+    account: str | None = None  # implicit account for no-auth mode / the static server key (default: OS user)
+    server_key: str | None = None  # server.key: one account key shared by everybody (maps to `account`)
+    auth: str = "auto"  # auto: keys if any account key / server_key exists, else open (local); "keys": always require
     limits: Limits = field(default_factory=Limits)
     irc: IrcConfig = field(default_factory=IrcConfig)
 
@@ -79,6 +82,12 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
         server = data.get("server") or {}
         if server.get("join_token"):
             cfg.join_token = str(server["join_token"])
+        if server.get("key"):
+            cfg.server_key = str(server["key"])
+        if server.get("account"):
+            cfg.account = str(server["account"])
+        if server.get("auth"):
+            cfg.auth = str(server["auth"])
         if "open_join" in server:
             cfg.open_join = bool(server["open_join"])
         valid = {f.name for f in fields(Limits)}
@@ -102,6 +111,12 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
         cfg.show_bodies = _truthy(env["MYCELIUM_JOURNAL_SHOW_BODIES"])
     if env.get("MYCELIUM_JOIN_TOKEN"):
         cfg.join_token = env["MYCELIUM_JOIN_TOKEN"]
+    if env.get("MYCELIUM_SERVER_KEY"):
+        cfg.server_key = env["MYCELIUM_SERVER_KEY"]
+    if env.get("MYCELIUM_ACCOUNT"):
+        cfg.account = env["MYCELIUM_ACCOUNT"]
+    if env.get("MYCELIUM_AUTH"):
+        cfg.auth = env["MYCELIUM_AUTH"]
     if "MYCELIUM_OPEN_JOIN" in env:
         cfg.open_join = _truthy(env["MYCELIUM_OPEN_JOIN"])
     if "MYCELIUM_IRC_ENABLED" in env:

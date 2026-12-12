@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS participants (
   created_at TEXT NOT NULL,
   UNIQUE (space_id, handle)
 );
+CREATE TABLE IF NOT EXISTS accounts (
+  name TEXT PRIMARY KEY, key_hash BLOB UNIQUE, created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tokens (
   id TEXT PRIMARY KEY,
   participant_id TEXT NOT NULL REFERENCES participants(id),

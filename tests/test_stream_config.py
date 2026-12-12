@@ -62,7 +62,8 @@ async def test_sse_resume_with_last_event_id(live, alice, bob):
     assert json.loads(resumed[0]["data"])["subject"] == "three"
 
 
-async def test_sse_requires_auth_and_origin(live, bob):
+async def test_sse_requires_auth_and_origin(live, bob, svc):
+    svc.add_account("acme")  # keys mode
     async with httpx.AsyncClient() as c:
         assert (await c.get(live.url + "/v1/stream")).status_code == 401
         r = await c.get(live.url + "/v1/stream", headers={**bob.h, "Origin": "https://evil.example"})

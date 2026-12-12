@@ -16,13 +16,19 @@ class ClientError(Exception):
 
 class Client:
     def __init__(self, url: str | None = None, token: str | None = None, timeout: float = 10.0,
-                 transport: httpx.BaseTransport | None = None):
+                 transport: httpx.BaseTransport | None = None, agent: str | None = None):
         self.url = (url or os.environ.get("MYCELIUM_URL") or "http://127.0.0.1:8080").rstrip("/")
-        self.token = token or os.environ.get("MYCELIUM_TOKEN")
-        if not self.token:
+        # MYCELIUM_TOKEN: legacy participant token or an account key; MYCELIUM_KEY: account key.
+        self.token = token or os.environ.get("MYCELIUM_TOKEN") or os.environ.get("MYCELIUM_KEY")
+        self.agent = agent
+        headers = {}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        elif not agent:
             raise ClientError("no_token", "set MYCELIUM_TOKEN (or pass --token)")
-        self._http = httpx.Client(base_url=self.url, timeout=timeout, transport=transport,
-                                  headers={"Authorization": f"Bearer {self.token}"})
+        if agent:  # account mailbox `<account>/<agent>` (the account comes from the key, or is implicit locally)
+            headers["X-Mycelium-Agent"] = agent
+        self._http = httpx.Client(base_url=self.url, timeout=timeout, transport=transport, headers=headers)
 
     def request(self, method: str, path: str, **kw) -> Any:
         try:

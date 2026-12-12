@@ -52,24 +52,28 @@ class GuardMiddleware:
             token = auth[7:] if auth.lower().startswith("bearer ") else None
             ip = scope["client"][0] if scope.get("client") else None
             try:
-                try:
-                    p = await run_in_threadpool(self.service.authenticate, token, ip, "mail")
-                except MyceliumError as e:
-                    # Not a personal token: maybe the join secret (or open mode, no credentials at all).
+                legacy_open = self.service.config.open_join and not token and headers.get("x-mycelium-name")
+                ident = None if legacy_open else await run_in_threadpool(self.service.identify, token, ip)
+                if isinstance(ident, Principal):  # legacy per-participant token: already a mailbox
+                    scope["mycelium_token_id"] = ident.token_id
+                elif isinstance(ident, str):  # account (key, or implicit in local mode): agent says hello later
+                    scope["mycelium_account"] = ident
+                else:
+                    # Legacy self-registration: join secret, or open_join with a name and no credentials.
                     cfg = self.service.config
-                    joining = e.status == 401 and (
-                        (cfg.join_token and token == cfg.join_token) or (cfg.open_join and not token))
+                    joining = (cfg.join_token and token == cfg.join_token) or (cfg.open_join and not token)
                     if not joining:
-                        raise
+                        await run_in_threadpool(self.service.note_auth_failure, ip)
+                        raise MyceliumError("unauthorized", "missing or invalid token (account key required)", 401)
                     from urllib.parse import parse_qs
                     name = headers.get("x-mycelium-name") or (
                         parse_qs(scope.get("query_string", b"").decode()).get("name") or [None])[0]
                     p, new_token = await run_in_threadpool(self.service.join, token, name, ip)
                     scope["mycelium_new_token"] = new_token
+                    scope["mycelium_token_id"] = p.token_id
             except MyceliumError as e:
                 resp = error_json(e.code, e.message, e.status, {"WWW-Authenticate": "Bearer"} if e.status == 401 else None)
                 return await resp(scope, receive, send)
-            scope["mycelium_token_id"] = p.token_id
         await self.app(scope, receive, send)
 
 
@@ -115,10 +119,11 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
         return error_json(e.code, e.message, e.status, {"WWW-Authenticate": "Bearer"} if e.status == 401 else None)
 
     def auth(scope: str = "mail"):
-        def dep(request: Request, authorization: str | None = Header(default=None)) -> Principal:
+        def dep(request: Request, authorization: str | None = Header(default=None),
+                x_mycelium_agent: str | None = Header(default=None)) -> Principal:
             token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else None
             ip = request.client.host if request.client else None
-            return service.authenticate(token, ip, scope)
+            return service.authenticate(token, ip, scope, x_mycelium_agent)
         return dep
 
     mail = Depends(auth("mail"))
@@ -142,7 +147,7 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
     def well_known():
         base = (config.public_url or f"http://{config.listen}").rstrip("/")
         return {"protocol": "mycelium", "version": PROTOCOL_VERSION, "space": config.space,
-                "features": ["letters", "ask", "secret", "topics", "channels", "sse", "long-poll", "mcp", "journal"]
+                "features": ["letters", "ask", "secret", "topics", "channels", "sse", "long-poll", "mcp", "journal", "accounts"]
                 + (["join"] if service.join_enabled() else []),
                 "api": f"{base}/v1", "mcp": f"{base}/mcp", "stream": f"{base}/v1/stream"}
 
@@ -269,8 +274,8 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
     @app.get(f"{v1}/stream")
     async def stream(request: Request, cursor: int | None = None, last_event_id: str | None = Header(default=None),
                      authorization: str | None = Header(default=None)):
-        if authorization:
-            p = auth("mail")(request, authorization)
+        if authorization or request.headers.get("x-mycelium-agent"):
+            p = auth("mail")(request, authorization, request.headers.get("x-mycelium-agent"))
         else:  # the web chat view authenticates its EventSource with the journal session cookie
             p = journal.cookie_principal(service, request)
             if not p:
