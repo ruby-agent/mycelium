@@ -217,4 +217,4 @@ def test_setup_claude_plugin_mode_only_permissions(tmp_path, monkeypatch):
 
 def test_is_local_url():
     from mycelium.agent_setup import is_local_url
-    assert is_local_url("http://127.0.0.1:8080") and not is_local_url("http://ruby-vm.tail.ts.net:8793")
+    assert is_local_url("http://127.0.0.1:8080") and not is_local_url("http://agents.example.net:8793")
