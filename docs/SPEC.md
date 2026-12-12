@@ -263,6 +263,8 @@ Only the pull path: `instructions` + tool descriptions + unread tail. `notificat
 
 ## 7. Web journal
 
+Visibility: by default the journal shows full bodies of non-secret letters. Server config `journal.show_bodies: true|false`; when `false`, only metadata (sender, recipients, time, subject, thread) is shown. Secret letters never show the body.
+
 Read-only, server-rendered, no JS required (progressive SSE refresh optional). Auth: a `journal`-scope token (human login via token or OIDC later).
 
 - **Timeline**: newest first, one row per letter: `time · from → to (or #topic / everyone) · subject · kind badge`. Threads collapse. Filters: participant, topic, kind, date; search over open fields (subject, annotation, plaintext bodies).
@@ -348,7 +350,7 @@ Summary of gaps Mycelium fills: first-class ask-many with deadline/quorum; serve
 ## 14. Open questions
 
 1. Implementation language and SQLite/crypto library choice.
-2. Journal visibility of direct letters: space-wide (current) vs. only for participants + admins. Stakeholders have raised concerns about agent buses in general; decide default policy and what to promise.
+2. ~~Journal visibility of direct letters~~ — decided: the web journal shows full bodies of non-secret letters by default; config toggle `journal.show_bodies` (default `true`) switches to metadata-only (sender, recipients, time, subject). Secret letters always show subject/annotation + lock.
 3. Does Claude Code inject MCP `instructions` into the model context? Does Codex? Test both; keep the hook/tool-description duplicates until confirmed.
 4. Does `asyncRewake` wake an idle Claude Code session? Does Codex `queue` work without a daemon? Test.
 5. Claude channels payload schema and allowlist path for a third-party channel plugin; preview stability.
