@@ -156,7 +156,7 @@ export class MyceliumConnector {
     this.mcplEnabled = params?.capabilities?.experimental?.mcpl !== undefined;
     const capabilities: InitializeCapabilities05 = {
       tools: {},
-      ...(this.mcplEnabled ? { experimental: { mcpl: { version: '0.5', pushEvents: false, featureSets } } } : {}),
+      ...(this.mcplEnabled ? { experimental: { mcpl: { version: '0.5', pushEvents: false, channels: { register: true, lifecycle: true, publish: true, incoming: true }, featureSets } } } as unknown as InitializeCapabilities05 : {}),
     };
     const result: McplInitializeResult05 = {
       protocolVersion: '2024-11-05', capabilities, serverInfo: { name: 'mycelium-mcpl', version: '0.1.0' },
@@ -363,6 +363,16 @@ export class MyceliumConnector {
       letterId: letter.id, threadId: letter.thread_id, kind: letter.kind, from: letter.from,
     };
     if (chanName) metadata.channel = chanName;
+    // MCPL RFC-001 tags: hosts gate wakes on these. Direct/group letters and asks are addressed to us;
+    // channel posts are ambient.
+    const tags = new Set<string>();
+    if (chanName) { tags.add('chat:ambient'); }
+    else {
+      tags.add('chat:addressed');
+      if (channelId.startsWith(DM_PREFIX)) { tags.add('chat:dm'); tags.add('chat:private'); }
+    }
+    if (letter.thread_id && letter.thread_id !== letter.id) tags.add('chat:thread');
+    if (letter.kind === 'ask') tags.add('surface:turn');
     if (letter.in_reply_to) metadata.inReplyTo = letter.in_reply_to;
     if (letter.kind === 'ask') {
       metadata.askId = letter.id;
@@ -378,6 +388,7 @@ export class MyceliumConnector {
         timestamp: letter.created_at,
         content: [{ type: 'text', text }],
         metadata,
+        tags: [...tags],
       }],
     }, 30_000) as { results?: Array<{ accepted: boolean; conversationId?: string; reason?: string }> };
     const r = res?.results?.[0];
