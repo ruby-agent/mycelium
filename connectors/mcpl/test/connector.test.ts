@@ -259,4 +259,24 @@ describe('mycelium-mcpl', () => {
     assert.equal(h.incoming.length, 2, 'no duplicates after reconnect');
     assert.equal(h.registers.length, 1, 'no re-registration needed');
   });
+
+  it('starts a new thread when the hinted dm thread hits the hop limit', async () => {
+    const { alice, bob } = await pair();
+    const h = await hostFor(bob);
+    const t = await alice.send({ to: [bob.handle], subject: 'Long chat', body: 'hop 1' });
+    await until('incoming', () => h.incoming.length === 1);
+    const dm = `mycelium:dm:${alice.handle}`;
+    let last: any;
+    for (let i = 0; i < 5; i++) {  // each round: bob replies (hop+1), alice answers (hop+1); max_hop is 6
+      last = await h.publish(dm, h.conversationFor(dm, t.thread_id), `reply ${i}`, { metadata: { threadId: t.thread_id } });
+      assert.equal(last.delivered, true, JSON.stringify(last));
+      const mine = await alice.fetch(last.messageId);
+      if (mine.thread_id !== t.thread_id) break;
+      await alice.send({ to: [bob.handle], subject: `Re ${i}`, body: `answer ${i}`, in_reply_to: last.messageId });
+      await until(`incoming ${i}`, () => h.incoming.length === i + 2);
+    }
+    const final = await alice.fetch(last.messageId);
+    assert.ok(final);
+    assert.notEqual(final.thread_id, t.thread_id, 'moved to a new thread after the hop limit');
+  });
 });

@@ -95,6 +95,7 @@ export class Api {
   }
   send(body: Record<string, unknown>) { return this.req('POST', '/letters', body); }
   inbox(state = 'unread') { return this.req('GET', `/inbox?state=${state}&limit=50`); }
+  fetch(id: string) { return this.req('GET', `/letters/${id}`); }
 }
 
 export const FULL_POLICY = {

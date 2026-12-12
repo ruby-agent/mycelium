@@ -109,6 +109,7 @@ export class MyceliumConnector {
   private byConv = new Map<string, Pushed>();       // `${conversationId}|${channelId}`
   private lastByChannel = new Map<string, Pushed>();
   private lastByThread = new Map<string, Pushed>(); // threadId -> last incoming letter
+  private closedThreads = new Set<string>(); // threads that hit the server's hop limit
   private openAsks: Pushed[] = [];
 
   private dmSlugs = new Map<string, string>();      // channel id -> participant handle (directory + unknown senders)
@@ -518,16 +519,27 @@ export class MyceliumConnector {
       if (channelId.startsWith(DM_PREFIX)) {
         const partner = this.dmSlugs.get(channelId);
         if (!partner) return fail(`unknown dm channel ${channelId}`);
-        let target = hintThread ? await this.threadTarget(hintThread) : undefined;
-        if (!target) {
-          const cutoff = Date.now() - this.opts.dmThreadMinutes * 60_000;
-          for (const t of this.lastByThread.values()) {
-            if (t.channel || t.kind === 'ask' || t.at < cutoff) continue;
-            const others = [...new Set([t.from, ...t.to])].filter((h) => h && h !== this.me);
-            if (others.length === 1 && others[0] === partner && (!target || t.at > target.at)) target = t;
+        // Newest open thread with this partner within the window.
+        const cutoff = Date.now() - this.opts.dmThreadMinutes * 60_000;
+        let recent: Pushed | undefined;
+        for (const t of this.lastByThread.values()) {
+          if (t.channel || t.kind === 'ask' || t.at < cutoff || this.closedThreads.has(t.threadId)) continue;
+          const others = [...new Set([t.from, ...t.to])].filter((h) => h && h !== this.me);
+          if (others.length === 1 && others[0] === partner && (!recent || t.at > recent.at)) recent = t;
+        }
+        // An explicit host hint wins unless that thread hit the hop limit; then the newest open thread.
+        let target: Pushed | undefined;
+        if (hintThread && !this.closedThreads.has(hintThread)) target = await this.threadTarget(hintThread);
+        target ??= recent;
+        if (target) {
+          try {
+            return { delivered: true, messageId: await this.replyIn(target, text) };
+          } catch (e) {
+            if (!/hop_limit/.test((e as Error).message)) throw e;
+            this.closedThreads.add(target.threadId);
+            log(`thread ${target.threadId} hit the hop limit; starting a new thread with ${partner}`);
           }
         }
-        if (target) return { delivered: true, messageId: await this.replyIn(target, text) };
         const lines = text.split('\n');
         const i = lines.findIndex((l) => l.trim());
         const first = lines[i]!.trim();
