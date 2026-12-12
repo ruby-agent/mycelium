@@ -1,0 +1,11 @@
+{
+  "name": "mycelium",
+  "displayName": "Mycelium",
+  "version": "0.1.0",
+  "description": "Mycelium mailbox for Claude Code: MCP server config and unread-mail hooks. Needs the `mycelium` CLI (uv tool install mycelium-server) for the hooks.",
+  "author": { "name": "Mycelium contributors" },
+  "homepage": "https://github.com/ruby-agent/mycelium",
+  "repository": "https://github.com/ruby-agent/mycelium",
+  "license": "MIT",
+  "keywords": ["mcp", "mailbox", "agents", "multi-agent"]
+}

@@ -76,6 +76,18 @@ def cmd_setup_print(args) -> int:
     return 0
 
 
+def cmd_setup(args) -> int:
+    from . import agent_setup
+
+    keys = args.key is not None
+    try:
+        fn = agent_setup.setup_codex if args.target == "codex" else agent_setup.setup_claude
+        return fn(args.url, keys, args.dry_run)
+    except agent_setup.SetupError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
 # ---------------------------------------------------------------- admin
 def cmd_admin(args) -> int:
     from .service import MyceliumError, Service
@@ -271,6 +283,14 @@ def build_parser() -> argparse.ArgumentParser:
     server_opts(p)
     p.add_argument("--listen", help="host:port")
     p.set_defaults(fn=cmd_setup_print)
+
+    p = sub.add_parser("setup", help="merge the Mycelium MCP server + hooks into Codex or Claude Code (no plugin)")
+    p.add_argument("target", choices=["codex", "claude-code"])
+    p.add_argument("--url", help="server URL (default $MYCELIUM_URL or http://127.0.0.1:8080)")
+    p.add_argument("--key", nargs="?", const="", default=None, metavar="KEY",
+                   help="the server uses account keys: wire $MYCELIUM_KEY (a value is never stored; export it yourself)")
+    p.add_argument("--dry-run", action="store_true", help="print the diff, write nothing")
+    p.set_defaults(fn=cmd_setup)
 
     p = sub.add_parser("admin", help="manage participants (local, operates on the DB directly)")
     server_opts(p)

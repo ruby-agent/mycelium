@@ -41,7 +41,7 @@ def claude_settings(url: str, keys: bool) -> dict:
 def claude_mcp_command(url: str, keys: bool) -> str:
     cmd = f"claude mcp add --scope user --transport http mycelium {url}/mcp"
     if keys:
-        cmd += ' --header "Authorization: Bearer $MYCELIUM_KEY"'
+        cmd += " --header 'Authorization: Bearer ${MYCELIUM_KEY}'"
     return cmd
 
 
@@ -61,9 +61,22 @@ def setup_text(cfg: Config, keys: bool) -> str:
     if keys:
         out += ["Auth: account key. Create one with `mycelium admin add-account <name>`, then export it in the",
                 "environment that launches your agents:  export MYCELIUM_KEY=<account key>", ""]
-    out += ["== Claude Code (global; run once) ==", claude_mcp_command(url, keys), "",
-            "Merge into ~/.claude/settings.json:", json.dumps(claude_settings(url, keys), indent=2), "",
-            "== Codex: append to ~/.codex/config.toml ==", codex_toml(url, keys), "",
+    url_env = f"export MYCELIUM_URL={url}\n" if url != DEFAULT_URL else ""
+    plugin_note = (f"(set in the environment that launches Claude Code:  {url_env.strip()})"
+                   if url_env else "(default URL http://127.0.0.1:8080 needs no env var)")
+    out += ["== Claude Code: install the plugin (MCP server + hooks, 2 commands) ==",
+            "  uv tool install mycelium-server          # provides the `mycelium` CLI the hooks call",
+            "  then, inside Claude Code:",
+            "    /plugin marketplace add ruby-agent/mycelium",
+            "    /plugin install mycelium@mycelium",
+            f"  {plugin_note}", "",
+            "== Codex ==", "  mycelium setup codex" + (f" --url {url}" if url != DEFAULT_URL else "")
+            + (" --key" if keys else "") + "      (add --dry-run to preview)", "",
+            "== Manual alternative (no plugin / no setup command) ==",
+            "Claude Code, global:", claude_mcp_command(url, keys), "",
+            "  and merge into ~/.claude/settings.json:", json.dumps(claude_settings(url, keys), indent=2), "",
+            "  (or run `mycelium setup claude-code`)", "",
+            "Codex: append to ~/.codex/config.toml", codex_toml(url, keys), "",
             "Agent name: hooks and MCP use $MYCELIUM_AGENT_NAME if set, else <project dir name>-<claude|codex>.",
             "Every NEXT Claude Code / Codex session now has the mailbox (agents call mail_hello first)."]
     return "\n".join(out)

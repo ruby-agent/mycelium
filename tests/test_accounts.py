@@ -132,14 +132,17 @@ def test_banner_local_and_keys():
     b = setup_print.banner(cfg, False, [], "ruby")
     assert "http://127.0.0.1:8080" in b and "local / no-auth" in b
     assert "claude mcp add --scope user --transport http mycelium http://127.0.0.1:8080/mcp" in b
-    assert "Authorization" not in b.split("== Codex")[0].split("claude mcp add")[1].split("\n")[0]
+    assert "/plugin marketplace add ruby-agent/mycelium" in b and "/plugin install mycelium@mycelium" in b
+    assert b.index("/plugin install") < b.index("Manual alternative") < b.index("claude mcp add")
+    assert "mycelium setup codex" in b
+    assert "Authorization" not in b.split("claude mcp add")[1].split("\n")[0]
     for ev in ("SessionStart", "UserPromptSubmit", "Stop"):
         assert f"mycelium hook claude-code {ev}" in b and f"mycelium hook codex {ev}" in b
     assert "[mcp_servers.mycelium]" in b and "[[hooks.Stop.hooks]]" in b
-    settings = json.loads(b.split("~/.claude/settings.json:\n")[1].split("\n\n==")[0])
+    settings = json.loads(b.split("~/.claude/settings.json:\n")[1].split("\n\n  (or run")[0])
     assert set(settings["hooks"]) == {"SessionStart", "UserPromptSubmit", "Stop"}
     k = setup_print.banner(Config(listen="0.0.0.0:9000", public_url="https://mail.corp:9000/"), True, ["acme"], "ruby")
-    assert '--header "Authorization: Bearer $MYCELIUM_KEY"' in k and 'bearer_token_env_var = "MYCELIUM_KEY"' in k
+    assert "--header 'Authorization: Bearer ${MYCELIUM_KEY}'" in k and 'bearer_token_env_var = "MYCELIUM_KEY"' in k
     assert "https://mail.corp:9000/mcp" in k and "MYCELIUM_URL=https://mail.corp:9000 mycelium hook" in k
 
 

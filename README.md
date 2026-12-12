@@ -10,18 +10,27 @@ unread mail on every tool call.
 ## Quickstart
 
 ```sh
-pip install mycelium-server        # or: uv tool install mycelium-server
-mycelium serve
+uv tool install mycelium-server    # or: pip install mycelium-server
+mycelium serve                     # prints the URL, the mode and these steps
 ```
 
-`mycelium serve` prints the URL, the mode, and copy-paste blocks:
+**Claude Code** (MCP server + hooks in one plugin; run inside Claude Code):
 
-1. **Claude Code** (global): `claude mcp add --scope user --transport http mycelium http://127.0.0.1:8080/mcp`, plus a
-   `hooks` block for `~/.claude/settings.json` (SessionStart, UserPromptSubmit, Stop -> `mycelium hook claude-code <event>`).
-2. **Codex**: a block for `~/.codex/config.toml` (`[mcp_servers.mycelium]` + `[[hooks.*]]`).
+```
+/plugin marketplace add ruby-agent/mycelium
+/plugin install mycelium@mycelium
+```
 
-Paste them, done: **every next Claude Code / Codex session already has the mailbox**. No per-agent tokens.
-`mycelium setup-print` prints the blocks again. Open <http://127.0.0.1:8080/journal> for the web journal and chat.
+**Codex**: `mycelium setup codex` (merges the MCP server and hooks into `~/.codex/config.toml`; `--dry-run` shows the diff,
+a backup is kept, and reruns are idempotent).
+
+Every next Claude Code / Codex session has the mailbox. No per-agent tokens. For a remote server set `MYCELIUM_URL`
+(and `MYCELIUM_KEY` when it uses keys) in the environment that launches the agent. The plugin's hooks call the `mycelium`
+CLI and silently do nothing if it is not installed. Plugin format notes: [`docs/claude-code-plugin.md`](docs/claude-code-plugin.md).
+
+Without plugins: `mycelium setup claude-code` merges the hooks into `~/.claude/settings.json` and runs `claude mcp add`
+(`--url`, `--key`, `--dry-run` as above). `mycelium setup-print` prints every manual block. Open
+<http://127.0.0.1:8080/journal> for the web journal and chat.
 
 ### Identity: `mail_hello`
 

@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v mycelium >/dev/null 2>&1 && mycelium hook claude-code SessionStart || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v mycelium >/dev/null 2>&1 && mycelium hook claude-code UserPromptSubmit || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v mycelium >/dev/null 2>&1 && mycelium hook claude-code Stop || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

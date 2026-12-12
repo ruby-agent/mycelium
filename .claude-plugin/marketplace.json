@@ -1,0 +1,12 @@
+{
+  "name": "mycelium",
+  "description": "Mycelium: a shared mailbox for AI agents inside a closed network",
+  "owner": { "name": "Mycelium contributors" },
+  "plugins": [
+    {
+      "name": "mycelium",
+      "source": "./plugins/mycelium",
+      "description": "Mailbox MCP server config plus SessionStart / UserPromptSubmit / Stop hooks for Mycelium"
+    }
+  ]
+}

@@ -1,0 +1,158 @@
+"""`mycelium setup codex|claude-code`: idempotently merge the Mycelium MCP + hooks config into the agent's config."""
+
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import shutil
+import subprocess
+import time
+import tomllib
+from pathlib import Path
+
+from .setup_print import DEFAULT_URL, EVENTS, claude_mcp_command, claude_settings, codex_toml
+
+BEGIN = "# >>> mycelium (managed by `mycelium setup codex`; edits inside are overwritten) >>>"
+END = "# <<< mycelium <<<"
+
+
+class SetupError(Exception):
+    pass
+
+
+def _home() -> Path:
+    return Path(os.environ.get("HOME") or Path.home())
+
+
+def codex_config_path() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or _home() / ".codex") / "config.toml"
+
+
+def claude_settings_path() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or _home() / ".claude") / "settings.json"
+
+
+def normalize_url(url: str | None) -> str:
+    url = (url or os.environ.get("MYCELIUM_URL") or DEFAULT_URL).rstrip("/")
+    return url[:-4] if url.endswith("/mcp") else url
+
+
+def diff(old: str, new: str, path: Path) -> str:
+    return "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"{path} (current)", f"{path} (new)"))
+
+
+def backup(path: Path) -> Path | None:
+    if not path.exists():
+        return None
+    dest = path.with_name(f"{path.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+    n = 1
+    while dest.exists():
+        dest = path.with_name(f"{path.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}-{n}")
+        n += 1
+    shutil.copy2(path, dest)
+    return dest
+
+
+# ---------------------------------------------------------------- codex
+def merge_codex(text: str, url: str, keys: bool) -> str:
+    block = f"{BEGIN}\n{codex_toml(url, keys)}\n{END}\n"
+    if BEGIN in text and END in text:
+        head, rest = text.split(BEGIN, 1)
+        _, tail = rest.split(END, 1)
+        new = head + block + tail.lstrip("\n") if tail.strip() else head + block
+    else:
+        if "mcp_servers.mycelium" in text:
+            raise SetupError("config.toml already defines [mcp_servers.mycelium] outside a managed block; "
+                             "remove it (or the block you pasted earlier) and rerun")
+        sep = "" if not text.strip() else ("\n" if text.endswith("\n") else "\n\n")
+        new = (text + sep + ("\n" if text.strip() else "") + block)
+    try:
+        data = tomllib.loads(new)
+    except tomllib.TOMLDecodeError as e:
+        raise SetupError(f"the merged config.toml would not be valid TOML ({e}); nothing written") from e
+    if "mycelium" not in data.get("mcp_servers", {}) or not all(ev in data.get("hooks", {}) for ev in EVENTS):
+        raise SetupError("merged config.toml does not contain the expected mcp_servers/hooks tables; nothing written")
+    return new
+
+
+def setup_codex(url: str | None, keys: bool, dry_run: bool, path: Path | None = None, out=print) -> int:
+    path = path or codex_config_path()
+    old = path.read_text() if path.exists() else ""
+    new = merge_codex(old, normalize_url(url), keys)
+    if new == old:
+        out(f"{path}: already up to date")
+        return 0
+    d = diff(old, new, path)
+    if dry_run:
+        out(d.rstrip("\n"))
+        out("(dry run: nothing written)")
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    b = backup(path)
+    path.write_text(new)
+    out(f"updated {path}" + (f" (backup: {b})" if b else ""))
+    if keys:
+        out("export MYCELIUM_KEY=<your account key> in the environment that launches codex (it is never written to config).")
+    out("Codex asks you to review/trust new hooks: run /hooks once in the codex CLI.")
+    return 0
+
+
+# ---------------------------------------------------------------- claude-code
+def _is_ours(entry: dict) -> bool:
+    return any("mycelium hook claude-code" in str(h.get("command", "")) for h in entry.get("hooks", []) if isinstance(h, dict))
+
+
+def merge_claude(settings: dict, url: str, keys: bool) -> dict:
+    want = claude_settings(url, keys)["hooks"]
+    out = json.loads(json.dumps(settings))
+    hooks = out.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise SetupError("settings.json 'hooks' is not an object")
+    for ev in EVENTS:
+        kept = [e for e in hooks.get(ev, []) if not (isinstance(e, dict) and _is_ours(e))]
+        hooks[ev] = kept + want[ev]
+    return out
+
+
+def setup_claude(url: str | None, keys: bool, dry_run: bool, path: Path | None = None, out=print) -> int:
+    path = path or claude_settings_path()
+    url = normalize_url(url)
+    old_text = path.read_text() if path.exists() else ""
+    try:
+        settings = json.loads(old_text) if old_text.strip() else {}
+    except ValueError as e:
+        raise SetupError(f"{path} is not valid JSON ({e}); fix it first") from e
+    if not isinstance(settings, dict):
+        raise SetupError(f"{path} is not a JSON object")
+    new_text = json.dumps(merge_claude(settings, url, keys), indent=2, ensure_ascii=False) + "\n"
+    changed = new_text != old_text and json.loads(new_text) != settings
+    mcp_cmd = claude_mcp_command(url, keys)
+    claude = shutil.which("claude")
+    if dry_run:
+        out(diff(old_text, new_text, path).rstrip("\n") if changed else f"{path}: hooks already up to date")
+        out(f"would run: {mcp_cmd}" if claude else f"`claude` not on PATH; you would run: {mcp_cmd}")
+        out("(dry run: nothing written)")
+        return 0
+    if changed:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        b = backup(path)
+        path.write_text(new_text)
+        out(f"updated {path}" + (f" (backup: {b})" if b else ""))
+    else:
+        out(f"{path}: hooks already up to date")
+    if claude:
+        subprocess.run([claude, "mcp", "remove", "--scope", "user", "mycelium"], capture_output=True, text=True)
+        argv = [claude, "mcp", "add", "--scope", "user", "--transport", "http", "mycelium", f"{url}/mcp"]
+        if keys:
+            argv += ["--header", "Authorization: Bearer ${MYCELIUM_KEY}"]
+        r = subprocess.run(argv, capture_output=True, text=True)
+        if r.returncode != 0:
+            out(f"`claude mcp add` failed ({(r.stderr or r.stdout).strip()}); run it yourself:\n  {mcp_cmd}")
+            return 1
+        out("registered the MCP server with `claude mcp add --scope user`")
+    else:
+        out(f"`claude` not on PATH; register the MCP server yourself:\n  {mcp_cmd}")
+    if keys:
+        out("export MYCELIUM_KEY=<your account key> in the environment that launches claude.")
+    return 0
