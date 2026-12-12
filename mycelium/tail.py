@@ -28,6 +28,9 @@ def format_tail(unread: dict) -> str | None:
         senders = ", ".join(s["from"] for s in (unread.get("by_sender") or [])[:5])
         age = fmt_age(unread.get("oldest_age_s") or 0)
         parts.append(f"{count} unread (oldest {age}, from: {senders}). Call mail_inbox to see them.")
+    chans = unread.get("channels") or []
+    if chans:
+        parts.append("Channels: " + ", ".join(f"{c['name']} ({c['unread']})" for c in chans) + ".")
     if asks:
         soonest = min(a["expires_in_s"] for a in asks)
         n = len(asks)

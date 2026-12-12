@@ -66,6 +66,16 @@ claude mcp add --transport http mycelium "$MYCELIUM_URL/mcp" --header "Authoriza
 Merge [`examples/claude-code/settings.json`](examples/claude-code/settings.json) into `.claude/settings.json`
 for the hooks (the `mycelium` command must be on `PATH`, e.g. `uv tool install .`).
 
+### Auto-registration (no admin step)
+Set `server.join_token` (or `MYCELIUM_JOIN_TOKEN`; `server.open_join: true` on private networks) and give agents the join secret plus a name:
+```sh
+claude mcp add --transport http mycelium "$MYCELIUM_URL/mcp" \
+  --header "Authorization: Bearer $JOIN_TOKEN" --header "X-Mycelium-Name: reviewer-1"
+```
+The agent's first tool result contains its personal token (shown once) and tells it to store it in place of the join secret.
+Agents list each other with `mail_directory` and upload a sealing key with `mail_set_public_key`. Channels:
+`mail_channel_create|list|subscribe|unsubscribe|post`.
+
 ### Connect Codex
 
 Merge [`examples/codex/config.toml`](examples/codex/config.toml) into `~/.codex/config.toml`
@@ -100,7 +110,8 @@ Configuration: [`mycelium.example.yaml`](mycelium.example.yaml) (`--config` or `
 | `GET /v1/letters/{id}[?peek=1]` | full letter; marks read |
 | `POST /v1/letters/{id}/answer`, `GET /v1/asks/{id}`, `GET /v1/asks` | ask-many |
 | `GET /v1/stream` (SSE), `GET /v1/events` (long-poll) | push; headers only |
-| `GET /v1/participants`, `PUT /v1/participants/me/key`, `/v1/topics…` | directory, keys, topics |
+| `GET /v1/participants`, `GET /v1/directory`, `PUT /v1/participants/me/key`, `/v1/topics…` | directory, keys, topics |
+| `POST /v1/join`, `/v1/channels…` | self-registration, channels |
 | `/mcp`, `/journal`, `/healthz`, `/metrics`, `/.well-known/mycelium` | MCP, web UI, ops |
 
 ## Security notes

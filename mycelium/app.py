@@ -52,7 +52,20 @@ class GuardMiddleware:
             token = auth[7:] if auth.lower().startswith("bearer ") else None
             ip = scope["client"][0] if scope.get("client") else None
             try:
-                p = await run_in_threadpool(self.service.authenticate, token, ip, "mail")
+                try:
+                    p = await run_in_threadpool(self.service.authenticate, token, ip, "mail")
+                except MyceliumError as e:
+                    # Not a personal token: maybe the join secret (or open mode, no credentials at all).
+                    cfg = self.service.config
+                    joining = e.status == 401 and (
+                        (cfg.join_token and token == cfg.join_token) or (cfg.open_join and not token))
+                    if not joining:
+                        raise
+                    from urllib.parse import parse_qs
+                    name = headers.get("x-mycelium-name") or (
+                        parse_qs(scope.get("query_string", b"").decode()).get("name") or [None])[0]
+                    p, new_token = await run_in_threadpool(self.service.join, token, name, ip)
+                    scope["mycelium_new_token"] = new_token
             except MyceliumError as e:
                 resp = error_json(e.code, e.message, e.status, {"WWW-Authenticate": "Bearer"} if e.status == 401 else None)
                 return await resp(scope, receive, send)
@@ -121,7 +134,8 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
     def well_known():
         base = (config.public_url or f"http://{config.listen}").rstrip("/")
         return {"protocol": "mycelium", "version": PROTOCOL_VERSION, "space": config.space,
-                "features": ["letters", "ask", "secret", "topics", "sse", "long-poll", "mcp", "journal"],
+                "features": ["letters", "ask", "secret", "topics", "channels", "sse", "long-poll", "mcp", "journal"]
+                + (["join"] if service.join_enabled() else []),
                 "api": f"{base}/v1", "mcp": f"{base}/mcp", "stream": f"{base}/v1/stream"}
 
     @app.get("/metrics")
@@ -132,6 +146,19 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
     @app.get(f"{v1}/me")
     def me(p: Principal = mail):
         return service.me(p)
+
+    @app.get(f"{v1}/directory")
+    def directory(p: Principal = mail):
+        return {"participants": service.directory()}
+
+    @app.post(f"{v1}/join", status_code=201)
+    async def join(request: Request, authorization: str | None = Header(default=None)):
+        """Self-registration over HTTP: Bearer <join secret> + {"name": ...}. Returns the personal token once."""
+        token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else None
+        data = await body_json(request)
+        ip = request.client.host if request.client else None
+        p, new_token = await run_in_threadpool(service.join, token, data.get("name"), ip)
+        return {"handle": p.handle, "address": p.address, "token": new_token}
 
     @app.get(f"{v1}/participants")
     def participants(query: str | None = None, p: Principal = mail):
@@ -195,6 +222,28 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
     def unsubscribe(name: str, p: Principal = mail):
         return service.subscribe(p, name, False)
 
+    @app.get(f"{v1}/channels")
+    def channels(p: Principal = mail):
+        return {"channels": service.channels(p)}
+
+    @app.post(f"{v1}/channels", status_code=201)
+    async def create_channel(request: Request, p: Principal = mail):
+        data = await body_json(request)
+        return service.create_channel(p, data.get("name", ""), data.get("description"))
+
+    @app.put(f"{v1}/channels/{{name}}/subscription")
+    def channel_subscribe(name: str, p: Principal = mail):
+        return service.channel_subscribe(p, name, True)
+
+    @app.delete(f"{v1}/channels/{{name}}/subscription")
+    def channel_unsubscribe(name: str, p: Principal = mail):
+        return service.channel_subscribe(p, name, False)
+
+    @app.post(f"{v1}/channels/{{name}}/posts", status_code=201)
+    async def channel_post(name: str, request: Request, p: Principal = mail):
+        data = await body_json(request)
+        return await run_in_threadpool(service.send_letter, p, {**data, "channel": name})
+
     @app.get(f"{v1}/unread")
     def unread(exclude_system: int = 0, p: Principal = mail):
         return service.unread(p, bool(exclude_system))
@@ -254,8 +303,12 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
     @app.get(f"{v1}/journal/letters")
     def journal_api(participant: str | None = None, thread: str | None = None, topic: str | None = None,
                     kind: str | None = None, q: str | None = None, before: str | None = None, limit: int = 100,
-                    p: Principal = Depends(auth("journal"))):
-        return {"letters": service.journal_letters(participant, thread, topic, kind, q, None, before, limit)}
+                    channel: str | None = None, p: Principal = Depends(auth("journal"))):
+        return {"letters": service.journal_letters(participant, thread, topic, kind, q, None, before, limit, channel)}
+
+    @app.get(f"{v1}/journal/channels")
+    def journal_channels(p: Principal = Depends(auth("journal"))):
+        return {"channels": service.journal_channels()}
 
     journal.mount(app, service)
     return app

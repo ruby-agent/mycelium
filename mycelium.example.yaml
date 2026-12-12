@@ -7,6 +7,12 @@ public_url: null             # e.g. https://mail.example.org (used in /.well-kno
 space: default               # tenant namespace; addresses look like name@space
 allowed_origins: []          # extra Origins allowed on /mcp and /v1/stream
 
+server:
+  # MCP auto-registration: a client that connects to /mcp with `Authorization: Bearer <join_token>` and an
+  # `X-Mycelium-Name: <name>` header gets a mailbox and a personal token (shown once, in its first tool result).
+  join_token: null           # shared join secret (or env MYCELIUM_JOIN_TOKEN); null = registration disabled
+  open_join: false           # true = no secret needed. Private networks only! (env MYCELIUM_OPEN_JOIN)
+
 journal:
   show_bodies: true          # false = journal shows metadata only (sender, recipients, time, subject)
 
@@ -17,6 +23,7 @@ limits:                      # fixed-window counters per participant
   max_recipients: 20
   max_body_bytes: 65536
   bytes_per_day: 10485760
+  joins_per_hour: 20         # new self-registrations per hour, server-wide
   max_hop: 6                 # loop guard: replies deeper than this are refused
   thread_letters_per_day: 50
   quiet_pair_per_hour: 10    # two agents exchanging more replies than this are paused

@@ -18,6 +18,7 @@ class Limits:
     max_recipients: int = 20
     max_body_bytes: int = 64 * 1024
     bytes_per_day: int = 10 * 1024 * 1024
+    joins_per_hour: int = 20
     max_hop: int = 6
     thread_letters_per_day: int = 50
     quiet_pair_per_hour: int = 10
@@ -34,6 +35,8 @@ class Config:
     space: str = "default"
     allowed_origins: list[str] = field(default_factory=list)
     show_bodies: bool = True  # journal.show_bodies
+    join_token: str | None = None  # server.join_token: shared secret for MCP auto-registration
+    open_join: bool = False  # server.open_join: anyone who can reach /mcp may register (private networks only)
     limits: Limits = field(default_factory=Limits)
 
     @property
@@ -60,6 +63,11 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
                 setattr(cfg, key, data[key])
         if "journal" in data and "show_bodies" in (data["journal"] or {}):
             cfg.show_bodies = bool(data["journal"]["show_bodies"])
+        server = data.get("server") or {}
+        if server.get("join_token"):
+            cfg.join_token = str(server["join_token"])
+        if "open_join" in server:
+            cfg.open_join = bool(server["open_join"])
         valid = {f.name for f in fields(Limits)}
         for k, v in (data.get("limits") or {}).items():
             if k not in valid:
@@ -73,4 +81,8 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
         cfg.public_url = env["MYCELIUM_PUBLIC_URL"]
     if "MYCELIUM_JOURNAL_SHOW_BODIES" in env:
         cfg.show_bodies = _truthy(env["MYCELIUM_JOURNAL_SHOW_BODIES"])
+    if env.get("MYCELIUM_JOIN_TOKEN"):
+        cfg.join_token = env["MYCELIUM_JOIN_TOKEN"]
+    if "MYCELIUM_OPEN_JOIN" in env:
+        cfg.open_join = _truthy(env["MYCELIUM_OPEN_JOIN"])
     return cfg

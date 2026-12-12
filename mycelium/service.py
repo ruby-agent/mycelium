@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import math
 import re
@@ -96,6 +97,9 @@ class Service:
         self.path = config.db
         db.init_db(self.path)
         self._auth_failures: dict[str, deque[float]] = defaultdict(deque)
+        self._joins: deque[float] = deque()
+        self._pending: dict[str, str] = {}  # participant id -> raw token, until first use (in memory only)
+        self._seen: dict[str, datetime] = {}
         self._lock = threading.Lock()
         self._bootstrap()
 
@@ -165,15 +169,26 @@ class Service:
             raise MyceliumError("unauthorized", "missing or invalid token", 401)
         if scope and scope not in p.scopes and "admin" not in p.scopes:
             raise MyceliumError("forbidden", f"token lacks scope '{scope}'", 403)
+        self._touch(p.participant_id)
         return p
 
-    def _lookup_token(self, token: str | None) -> Principal | None:
+    def _touch(self, pid: str) -> None:
+        """Record last_seen_at, at most once a minute per participant."""
+        now = self.now()
+        last = self._seen.get(pid)
+        if last is not None and (now - last).total_seconds() < 60:
+            return
+        self._seen[pid] = now
+        with db.tx(self.path) as c:
+            c.execute("UPDATE participants SET last_seen_at=? WHERE id=?", (iso(now), pid))
+
+    def _lookup_token(self, token: str | None, claim: bool = True) -> Principal | None:
         if not token:
             return None
         with db.read(self.path) as c:
             row = c.execute(
                 "SELECT t.id tid, t.scopes, t.expires_at, t.revoked_at, p.id pid, p.handle, p.kind,"
-                " p.status, p.space_id, s.name space FROM tokens t"
+                " p.join_state, p.status, p.space_id, s.name space FROM tokens t"
                 " JOIN participants p ON p.id=t.participant_id JOIN spaces s ON s.id=p.space_id"
                 " WHERE t.token_hash=?",
                 (hash_token(token),),
@@ -182,10 +197,86 @@ class Service:
             return None
         if row["expires_at"] and parse_iso(row["expires_at"]) <= self.now():
             return None
+        if claim and row["join_state"] == "pending":  # first use of the personal token: registration is complete
+            self._pending.pop(row["pid"], None)
+            with db.tx(self.path) as c:
+                c.execute("UPDATE participants SET join_state='claimed' WHERE id=?", (row["pid"],))
         return Principal(
             row["pid"], row["handle"], row["kind"], row["space_id"], row["space"],
             set(row["scopes"].split(",")), row["tid"],
         )
+
+    # ------------------------------------------------------------ self-registration
+    def join_enabled(self) -> bool:
+        return bool(self.config.open_join or self.config.join_token)
+
+    def join(self, secret: str | None, name: str | None, ip: str | None = None) -> tuple[Principal, str]:
+        """Auto-registration (spec §10.1). `secret` is the server join secret (ignored in open mode).
+
+        Returns (principal, personal_token). The raw token is only known now; the server keeps its hash.
+        Re-joining a name that registered but never used its personal token ("pending") rotates the token
+        instead of failing, so an agent that lost its first tool result can recover.
+        """
+        self._check_auth_rate(ip)
+        ok = self.config.open_join or bool(
+            self.config.join_token and secret and hmac.compare_digest(secret.encode(), self.config.join_token.encode()))
+        if not ok:
+            if ip is not None:
+                self._auth_failures[ip].append(time.monotonic())
+            raise MyceliumError("unauthorized", "missing or invalid token" if self.join_enabled()
+                                else "self-registration is not enabled on this server", 401)
+        handle = (name or "").strip().lower()
+        if not handle:
+            raise MyceliumError("name_required",
+                                "choose a participant name: send it in the X-Mycelium-Name header (or ?name=)", 400)
+        if not HANDLE_RE.match(handle) or handle == SYSTEM_HANDLE:
+            raise MyceliumError("bad_handle", "name must match [a-z0-9][a-z0-9._-]{0,63} (and not be 'mycelium')")
+        now_m = time.monotonic()
+        while self._joins and self._joins[0] < now_m - 3600:
+            self._joins.popleft()
+        with db.tx(self.path) as c:
+            row = c.execute("SELECT id, join_state FROM participants WHERE space_id=? AND handle=?",
+                            (self.space_id, handle)).fetchone()
+            created = row is None
+            if row is None:
+                if len(self._joins) >= self.config.limits.joins_per_hour:
+                    raise MyceliumError("rate_limited", "too many registrations this hour", 429)
+                pid = self.new_id()
+                c.execute(
+                    "INSERT INTO participants (id,space_id,handle,kind,display_name,status,created_at,join_state)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (pid, self.space_id, handle, "agent", handle, "active", iso(self.now()), "pending"))
+                self._audit(c, pid, "participant.joined", handle)
+                self._event(c, None, "participant.changed", None)
+            elif row["join_state"] == "pending":
+                pid = row["id"]
+                kept = self._pending.get(pid)
+                if kept and self._lookup_token(kept, claim=False):
+                    return self._lookup_token(kept, claim=False), kept  # same token: stateless MCP sends many requests
+                c.execute("UPDATE tokens SET revoked_at=? WHERE participant_id=? AND revoked_at IS NULL",
+                          (iso(self.now()), pid))
+                self._audit(c, pid, "participant.rejoined", handle)
+            else:
+                free = next((f"{handle}-{i}" for i in range(2, 100) if not c.execute(
+                    "SELECT 1 FROM participants WHERE space_id=? AND handle=?",
+                    (self.space_id, f"{handle}-{i}")).fetchone()), None)
+                hint = f" Try another name, e.g. '{free}'." if free else ""
+                raise MyceliumError("name_taken", f"participant name '{handle}' is already registered.{hint} "
+                                    "If that is you, connect with your personal token instead of the join secret.", 409)
+            token = self._insert_token(c, pid, "mail", None)
+        self._pending[pid] = token
+        if created:
+            self._joins.append(now_m)
+        p = self._lookup_token(token, claim=False)
+        assert p is not None
+        return p, token
+
+    def directory(self) -> list[dict]:
+        with db.read(self.path) as c:
+            rows = c.execute("SELECT * FROM participants WHERE space_id=? AND status='active' AND kind!='system'"
+                             " ORDER BY handle", (self.space_id,)).fetchall()
+        return [{"name": r["handle"], "address": f"{r['handle']}@{self.config.space}", "kind": r["kind"],
+                 "last_seen": r["last_seen_at"], "has_key": r["sealing_pubkey"] is not None} for r in rows]
 
     def principal_for_token_id(self, token_id: str) -> Principal | None:
         with db.read(self.path) as c:
@@ -369,6 +460,99 @@ class Service:
                           (t["id"], p.participant_id))
         return {"name": name, "subscribed": on}
 
+    # -------------------------------------------------------------- channels
+    @staticmethod
+    def _chan_name(name: str) -> str:
+        name = (name or "").strip().lstrip("#").lower()
+        if not re.match(r"^[a-z0-9][a-z0-9._-]{0,63}$", name):
+            raise MyceliumError("bad_channel", "channel names match [a-z0-9][a-z0-9._-]{0,63}")
+        return name
+
+    @staticmethod
+    def _channel_name(c, channel_id: str | None) -> str | None:
+        if not channel_id:
+            return None
+        r = c.execute("SELECT name FROM channels WHERE id=?", (channel_id,)).fetchone()
+        return r["name"] if r else None
+
+    def _channel_row(self, c, name: str):
+        row = c.execute("SELECT * FROM channels WHERE space_id=? AND name=?",
+                        (self.space_id, self._chan_name(name))).fetchone()
+        if not row:
+            raise MyceliumError("unknown_channel", f"unknown channel '{name}'", 404)
+        return row
+
+    def channels(self, p: Principal) -> list[dict]:
+        with db.read(self.path) as c:
+            rows = c.execute(
+                "SELECT ch.name, ch.description, ch.created_at, cp.handle creator,"
+                " (SELECT COUNT(*) FROM channel_members m WHERE m.channel_id=ch.id) subscribers,"
+                " EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=ch.id AND m.participant_id=?) subscribed,"
+                " (SELECT COUNT(*) FROM deliveries d JOIN letters l ON l.id=d.letter_id WHERE l.channel_id=ch.id"
+                "  AND d.recipient_id=? AND d.state='unread') unread"
+                " FROM channels ch JOIN participants cp ON cp.id=ch.created_by WHERE ch.space_id=? ORDER BY ch.name",
+                (p.participant_id, p.participant_id, self.space_id)).fetchall()
+        return [{"name": r["name"], "description": r["description"], "created_by": r["creator"],
+                 "subscribers": r["subscribers"], "subscribed": bool(r["subscribed"]),
+                 "unread": r["unread"] if r["subscribed"] else 0} for r in rows]
+
+    def create_channel(self, p: Principal, name: str, description: str | None = None) -> dict:
+        name = self._chan_name(name)
+        if description is not None and len(description) > 300:
+            raise MyceliumError("bad_description", "description max 300 chars")
+        with db.tx(self.path) as c:
+            if c.execute("SELECT 1 FROM channels WHERE space_id=? AND name=?", (self.space_id, name)).fetchone():
+                raise MyceliumError("channel_exists", f"channel '{name}' already exists; subscribe to it instead", 409)
+            cid, now = self.new_id(), iso(self.now())
+            c.execute("INSERT INTO channels VALUES (?,?,?,?,?,?)",
+                      (cid, self.space_id, name, description, p.participant_id, now))
+            c.execute("INSERT INTO channel_members VALUES (?,?,?)", (cid, p.participant_id, now))
+            self._audit(c, p.participant_id, "channel.created", name)
+        return {"name": name, "description": description, "subscribed": True}
+
+    def channel_subscribe(self, p: Principal, name: str, on: bool = True) -> dict:
+        with db.tx(self.path) as c:
+            ch = self._channel_row(c, name)
+            if on:
+                c.execute("INSERT OR IGNORE INTO channel_members VALUES (?,?,?)",
+                          (ch["id"], p.participant_id, iso(self.now())))
+            else:
+                c.execute("DELETE FROM channel_members WHERE channel_id=? AND participant_id=?",
+                          (ch["id"], p.participant_id))
+            self._audit(c, p.participant_id, "channel.subscribed" if on else "channel.unsubscribed", ch["name"])
+        return {"name": ch["name"], "subscribed": on}
+
+    def channel_post(self, p: Principal, channel: str, subject: str, body: str,
+                     in_reply_to: str | None = None) -> dict:
+        data: dict[str, Any] = {"channel": channel, "subject": subject, "body": body}
+        if in_reply_to:
+            data["in_reply_to"] = in_reply_to
+        return self.send_letter(p, data)
+
+    def _channel_for_send(self, c, p: Principal, data: dict, to: list, topics: list, kind: str, is_secret: bool):
+        """Resolve the channel a letter goes to: explicit `channel`, or the channel of the thread being replied to."""
+        name, parent_ch = data.get("channel"), None
+        if data.get("in_reply_to"):
+            parent = self._visible_letter(c, p, data["in_reply_to"])
+            parent_ch = parent["channel_id"]
+        if name:
+            ch = self._channel_row(c, name)
+            if data.get("in_reply_to") and parent_ch != ch["id"]:
+                raise MyceliumError("bad_channel", "a reply in a channel must answer a letter of the same channel")
+        elif parent_ch and not to and not topics and data.get("scope") in (None, "group"):
+            ch = c.execute("SELECT * FROM channels WHERE id=?", (parent_ch,)).fetchone()
+        else:
+            return None
+        if to or topics:
+            raise MyceliumError("bad_scope", "channel posts take no explicit recipients")
+        if kind != "note" or is_secret:
+            raise MyceliumError("bad_scope", "channels carry plain notes only (no asks or secret letters)")
+        if not c.execute("SELECT 1 FROM channel_members WHERE channel_id=? AND participant_id=?",
+                         (ch["id"], p.participant_id)).fetchone():
+            raise MyceliumError("not_subscribed", f"subscribe to '{ch['name']}' before posting (mail_channel_subscribe)",
+                                403)
+        return ch
+
     # --------------------------------------------------------------- letters
     def _budget_take(self, c, pid: str, window: str, amount: int, limit: int, what: str) -> None:
         row = c.execute("SELECT sent FROM budgets WHERE participant_id=? AND window_start=?", (pid, window)).fetchone()
@@ -434,6 +618,10 @@ class Service:
             kind = "ask"
         to, topics = list(data.get("to") or []), list(data.get("topics") or [])
         scope = data.get("scope")
+        if data.get("channel"):
+            if scope not in (None, "group"):
+                raise MyceliumError("bad_scope", "channel posts have group scope")
+            scope = "group"
         if scope not in (None, "direct", "group", "broadcast"):
             raise MyceliumError("bad_scope", "scope must be direct, group or broadcast")
         if scope == "broadcast":
@@ -479,10 +667,19 @@ class Service:
                                 (p.participant_id, idempotency_key)).fetchone()
                 if row:
                     return json.loads(row["response"])
-            rec = self._resolve_recipients(c, p, to, topics, scope)
+            chan = self._channel_for_send(c, p, data, to, topics, kind, is_secret)
+            if chan:
+                scope = "group"
+                rec = {r["participant_id"]: None for r in c.execute(
+                    "SELECT m.participant_id FROM channel_members m JOIN participants pp ON pp.id=m.participant_id"
+                    " WHERE m.channel_id=? AND pp.status='active' AND m.participant_id!=? ORDER BY m.joined_at",
+                    (chan["id"], p.participant_id))}
+            else:
+                rec = self._resolve_recipients(c, p, to, topics, scope)
             if not rec:
-                raise MyceliumError("no_recipients", "letter has no recipients")
-            if scope != "broadcast" and len(rec) > lim.max_recipients:
+                raise MyceliumError("no_recipients", "nobody else is subscribed to this channel" if chan
+                                    else "letter has no recipients")
+            if scope != "broadcast" and not chan and len(rec) > lim.max_recipients:
                 raise MyceliumError("too_many_recipients", f"max {lim.max_recipients} recipients", 422)
             handles = {pid: self._handle_of(c, pid) for pid in rec}
 
@@ -510,7 +707,8 @@ class Service:
                 for pid, h in handles.items():
                     pk = c.execute("SELECT sealing_pubkey FROM participants WHERE id=?", (pid,)).fetchone()[0]
                     if pk is None:
-                        raise MyceliumError("recipient_no_key", f"recipient '{h}' has no sealing key", 422)
+                        raise MyceliumError("recipient_no_key", f"recipient '{h}' has no sealing key and cannot "
+                                            "receive secret letters until they upload one (mail_set_public_key)", 422)
                     try:
                         raw = base64.b64decode(sealed_in[h].encode(), validate=True)
                     except Exception:
@@ -524,9 +722,10 @@ class Service:
             now = iso(self.now())
             c.execute(
                 "INSERT INTO letters (id,space_id,thread_id,in_reply_to,sender_id,scope,kind,subject,annotation,"
-                "body,is_secret,ack_required,hop,origin_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "body,is_secret,ack_required,hop,origin_id,created_at,channel_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (lid, self.space_id, thread_id, reply_to, p.participant_id, scope, kind, subject, annotation,
-                 None if is_secret else body, int(is_secret), int(bool(data.get("ack_required"))), hop, origin, now),
+                 None if is_secret else body, int(is_secret), int(bool(data.get("ack_required"))), hop, origin, now,
+                 chan["id"] if chan else None),
             )
             for pid, via in rec.items():
                 c.execute("INSERT INTO deliveries (letter_id,recipient_id,via_topic_id,sealed_body,delivered_at)"
@@ -598,7 +797,8 @@ class Service:
         sender = self._handle_of(c, row["sender_id"])
         return {
             "id": row["id"], "thread_id": row["thread_id"], "in_reply_to": row["in_reply_to"], "from": sender,
-            "scope": row["scope"], "kind": row["kind"], "subject": row["subject"], "annotation": row["annotation"],
+            "scope": row["scope"], "kind": row["kind"], "channel": self._channel_name(c, row["channel_id"]),
+            "subject": row["subject"], "annotation": row["annotation"],
             "secret": bool(row["is_secret"]), "ack_required": bool(row["ack_required"]), "hop": row["hop"],
             "created_at": row["created_at"],
         }
@@ -710,6 +910,11 @@ class Service:
                 " AND NOT EXISTS(SELECT 1 FROM answers an WHERE an.ask_id=a.letter_id AND an.responder_id=?)",
                 (p.participant_id, iso(now), iso(now + timedelta(seconds=ASK_SOON_SECONDS)),
                  p.participant_id)).fetchall()
+            chans = c.execute(
+                "SELECT ch.name, COUNT(*) n FROM deliveries d JOIN letters l ON l.id=d.letter_id"
+                " JOIN channels ch ON ch.id=l.channel_id JOIN channel_members m ON m.channel_id=ch.id"
+                " AND m.participant_id=d.recipient_id WHERE d.recipient_id=? AND d.state='unread'" + extra +
+                " GROUP BY ch.name ORDER BY ch.name", (p.participant_id,)).fetchall()
         by: dict[str, dict] = {}
         for r in rows:
             e = by.setdefault(r["handle"], {"from": r["handle"], "count": 0, "oldest": r["delivered_at"]})
@@ -720,6 +925,7 @@ class Service:
             "oldest": rows[0]["delivered_at"] if rows else None,
             "oldest_age_s": (now - parse_iso(rows[0]["delivered_at"])).total_seconds() if rows else 0,
             "by_sender": sorted(by.values(), key=lambda e: (-e["count"], e["oldest"])),
+            "channels": [{"name": r["name"], "unread": r["n"]} for r in chans],
             "ids": [r["id"] for r in rows][:200],
             "asks_awaiting": [{"ask_id": a["letter_id"],
                                "expires_in_s": int((parse_iso(a["deadline"]) - now).total_seconds())} for a in asks],
@@ -926,7 +1132,8 @@ class Service:
     # --------------------------------------------------------------- journal
     def journal_letters(self, participant: str | None = None, thread: str | None = None,
                         topic: str | None = None, kind: str | None = None, q: str | None = None,
-                        since: str | None = None, before: str | None = None, limit: int = 100) -> list[dict]:
+                        since: str | None = None, before: str | None = None, limit: int = 100,
+                        channel: str | None = None) -> list[dict]:
         sql = "SELECT l.* FROM letters l WHERE l.space_id=?"
         args: list[Any] = [self.space_id]
         if participant:
@@ -942,6 +1149,9 @@ class Service:
             sql += (" AND EXISTS(SELECT 1 FROM deliveries d JOIN topics t ON t.id=d.via_topic_id"
                     " WHERE d.letter_id=l.id AND t.name=?)")
             args.append(self._topic_name(topic))
+        if channel:
+            sql += " AND l.channel_id=(SELECT id FROM channels WHERE space_id=? AND name=?)"
+            args += [self.space_id, self._chan_name(channel)]
         if kind:
             sql += " AND l.kind=?"
             args.append(kind)
@@ -972,6 +1182,8 @@ class Service:
                 h["to"] = [x["handle"] for x in recips]
                 h["topics"] = sorted({x["topic"] for x in recips if x["topic"]})
                 h["direct_to"] = [x["handle"] for x in recips if not x["topic"]]
+                if h["channel"]:
+                    h["direct_to"] = []
                 h["thread_size"] = c.execute("SELECT COUNT(*) FROM letters WHERE thread_id=?",
                                              (r["thread_id"],)).fetchone()[0]
                 h["body"] = r["body"] if (self.config.show_bodies and not r["is_secret"]) else None
@@ -992,6 +1204,16 @@ class Service:
                                     "answers": ans}
                 out.append(h)
         return out
+
+    def journal_channels(self) -> list[dict]:
+        with db.read(self.path) as c:
+            rows = c.execute(
+                "SELECT ch.name, ch.description, cp.handle creator,"
+                " (SELECT COUNT(*) FROM channel_members m WHERE m.channel_id=ch.id) members,"
+                " (SELECT COUNT(*) FROM letters l WHERE l.channel_id=ch.id) posts"
+                " FROM channels ch JOIN participants cp ON cp.id=ch.created_by WHERE ch.space_id=? ORDER BY ch.name",
+                (self.space_id,)).fetchall()
+        return [dict(r) for r in rows]
 
     def metrics(self) -> dict[str, int]:
         with db.read(self.path) as c:

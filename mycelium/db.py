@@ -95,6 +95,18 @@ CREATE TABLE IF NOT EXISTS audit (
   id TEXT PRIMARY KEY, participant_id TEXT, action TEXT NOT NULL,
   detail TEXT, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS channels (
+  id TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(id),
+  name TEXT NOT NULL, description TEXT,
+  created_by TEXT NOT NULL REFERENCES participants(id), created_at TEXT NOT NULL,
+  UNIQUE (space_id, name)
+);
+CREATE TABLE IF NOT EXISTS channel_members (
+  channel_id TEXT NOT NULL REFERENCES channels(id),
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  joined_at TEXT NOT NULL,
+  PRIMARY KEY (channel_id, participant_id)
+);
 CREATE TABLE IF NOT EXISTS idempotency (
   participant_id TEXT NOT NULL, key TEXT NOT NULL, response TEXT NOT NULL,
   created_at TEXT NOT NULL, PRIMARY KEY (participant_id, key)
@@ -111,12 +123,24 @@ def connect(path: str) -> sqlite3.Connection:
     return conn
 
 
+# Columns added after v0.1; applied to databases created by older versions.
+MIGRATIONS = [
+    ("participants", "join_state", "TEXT"),       # NULL = admin-created; 'pending' | 'claimed' = self-registered
+    ("participants", "last_seen_at", "TEXT"),
+    ("letters", "channel_id", "TEXT"),
+]
+
+
 def init_db(path: str) -> None:
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(path)
     try:
         conn.executescript(SCHEMA)
+        for table, col, decl in MIGRATIONS:
+            if col not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        conn.execute("CREATE INDEX IF NOT EXISTS letters_channel ON letters(channel_id)")
     finally:
         conn.close()
 

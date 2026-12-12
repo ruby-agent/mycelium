@@ -101,6 +101,9 @@ def short_time(ts: str) -> str:
 def render_letter(l: dict, show_bodies: bool, detail_link: bool = True) -> str:
     if l["scope"] == "broadcast":
         to = "everyone"
+    elif l.get("channel"):
+        to = (f'<a href="/journal?channel={quote(l["channel"])}">channel {esc(l["channel"])}</a>'
+              f' ({len(l["to"])} subscribers)')
     else:
         to = ", ".join([f"#{esc(t)}" for t in l["topics"]] + [esc(h) for h in l["direct_to"]])
     lock = '<span class="lock" title="secret letter: body sealed">🔒</span> ' if l["secret"] else ""
@@ -176,14 +179,14 @@ def mount(app: FastAPI, service: Service) -> None:
 
     @app.get("/journal")
     def journal(request: Request, participant: str = "", thread: str = "", topic: str = "", kind: str = "",
-                q: str = "", since: str = "", before: str = ""):
+                q: str = "", since: str = "", before: str = "", channel: str = ""):
         if not viewer(request):
             return RedirectResponse("/journal/login", status_code=303)
         service.sweep()
         try:
             since_iso = since + "T00:00:00.000000Z" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since) else None
             letters = service.journal_letters(participant or None, thread or None, topic or None, kind or None,
-                                              q or None, since_iso, before or None, 100)
+                                              q or None, since_iso, before or None, 100, channel or None)
         except MyceliumError as e:
             return page("Journal", f'<p class="err">{esc(e.message)}</p>', 400)
         people = [x["handle"] for x in service.participants(include_system=True)]
@@ -196,18 +199,26 @@ def mount(app: FastAPI, service: Service) -> None:
                 f'<input name="topic" placeholder="topic" value="{esc(topic)}" size="9">'
                 f'<input name="q" placeholder="search" value="{esc(q)}">'
                 f'<input type="date" name="since" value="{esc(since)}">'
+                f'<input name="channel" placeholder="channel" value="{esc(channel)}" size="9">'
                 f'<input type="hidden" name="thread" value="{esc(thread)}"><button>filter</button> '
                 f'<a href="/journal">reset</a></form>')
         note = ""
         if thread:
             note = f'<p class="note">Thread {esc(thread)} · <a href="/journal">all letters</a></p>'
+        if channel:
+            note += f'<p class="note">Channel {esc(channel)} · <a href="/journal">all letters</a></p>'
+        chans = service.journal_channels()
+        if chans and not thread and not channel:
+            note += '<p class="note">Channels: ' + " · ".join(
+                f'<a href="/journal?channel={quote(c["name"])}">{esc(c["name"])}</a> '
+                f'({c["members"]} subscribed, {c["posts"]} posts)' for c in chans) + "</p>"
         if not service.config.show_bodies:
             note += '<p class="note">Bodies are hidden on this server (journal.show_bodies = false).</p>'
         rows = "".join(render_letter(l, service.config.show_bodies) for l in letters) or '<p class="empty">No letters.</p>'
         more = ""
         if len(letters) == 100:
             args = "&".join(f"{k}={quote(v)}" for k, v in [("participant", participant), ("thread", thread),
-                            ("topic", topic), ("kind", kind), ("q", q), ("since", since),
+                            ("topic", topic), ("channel", channel), ("kind", kind), ("q", q), ("since", since),
                             ("before", letters[-1]["id"])] if v)
             more = f'<p><a href="/journal?{args}">older →</a></p>'
         return page("Journal", form + note + rows + more)

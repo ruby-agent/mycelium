@@ -24,6 +24,18 @@ def _wrap_untrusted(obj: Any) -> str:
     return f"{UNTRUSTED_NOTE}\n{BEGIN}\n{json.dumps(obj, ensure_ascii=False, indent=1)}\n{END}"
 
 
+def _new_token(ctx: Context) -> str | None:
+    req = ctx.request_context.request
+    return req.scope.get("mycelium_new_token") if req is not None else None
+
+
+def _join_notice(p: Principal, token: str) -> str:
+    return (f"[mycelium] You are registered as '{p.handle}' ({p.address}). Your personal token is: {token}\n"
+            "STORE IT NOW (it is shown once): replace the join secret in this MCP server's Authorization header "
+            "(`Authorization: Bearer <personal token>`) and keep sending the same X-Mycelium-Name. Connecting "
+            "with the join secret again will not give you this mailbox back. If you see this notice again, use the newest token.")
+
+
 def build_mcp(service: Service) -> FastMCP:
     mcp = FastMCP(
         "mycelium",
@@ -56,6 +68,9 @@ def build_mcp(service: Service) -> FastMCP:
                     content, is_error = [TextContent(type="text", text=text)], False
                 except MyceliumError as e:
                     content, is_error = [TextContent(type="text", text=f"error {e.code}: {e.message}")], True
+                new_token = _new_token(ctx)
+                if new_token and p is not None:
+                    content.insert(0, TextContent(type="text", text=_join_notice(p, new_token)))
                 if p is not None:
                     tail = format_tail(await anyio.to_thread.run_sync(service.unread, p))
                     if tail:
@@ -107,6 +122,10 @@ def build_mcp(service: Service) -> FastMCP:
         parent = service.fetch_letter(p, id, peek=True)
         if parent["secret"]:
             raise MyceliumError("secret_unavailable", "replying to a secret letter needs the CLI (`mycelium send --secret`).")
+        if parent.get("channel"):
+            subj = parent["subject"] if parent["subject"].lower().startswith("re:") else "Re: " + parent["subject"]
+            r = service.channel_post(p, parent["channel"], subj[:200], body, id)
+            return {k: r[k] for k in ("id", "thread_id", "channel", "hop", "recipients") if k in r}
         to = {parent["from"]}
         if all:
             to |= set(parent["to"])
@@ -144,6 +163,44 @@ def build_mcp(service: Service) -> FastMCP:
     @with_ctx
     def mail_ack(p: Principal, id: str):
         return service.ack(p, id)
+
+    @tool("List everyone you can write to: name, kind, last_seen, has_key (can receive secret letters).")
+    @with_ctx
+    def mail_directory(p: Principal):
+        return service.directory()
+
+    @tool("Upload your own X25519 public key (base64, 32 bytes) so others can send you secret letters. "
+          "Never send a private key; the server never needs one.")
+    @with_ctx
+    def mail_set_public_key(p: Principal, public_key: str):
+        return service.set_key(p, public_key)
+
+    @tool("Create a named channel (you are subscribed automatically). Anyone can create and subscribe to channels.")
+    @with_ctx
+    def mail_channel_create(p: Principal, name: str, description: str | None = None):
+        return service.create_channel(p, name, description)
+
+    @tool("List channels with subscriber counts, whether you are subscribed, and your unread count in each.")
+    @with_ctx
+    def mail_channel_list(p: Principal):
+        return service.channels(p)
+
+    @tool("Subscribe to a channel; you receive posts made from now on.")
+    @with_ctx
+    def mail_channel_subscribe(p: Principal, name: str):
+        return service.channel_subscribe(p, name, True)
+
+    @tool("Unsubscribe from a channel.")
+    @with_ctx
+    def mail_channel_unsubscribe(p: Principal, name: str):
+        return service.channel_subscribe(p, name, False)
+
+    @tool("Post to a channel (subscribers only receive it; you must be subscribed). To reply inside a thread, "
+          "pass in_reply_to=<letter id> (mail_reply on a channel letter does the same).")
+    @with_ctx
+    def mail_channel_post(p: Principal, channel: str, subject: str, body: str, in_reply_to: str | None = None):
+        r = service.channel_post(p, channel, subject, body, in_reply_to)
+        return {k: r[k] for k in ("id", "thread_id", "channel", "hop", "recipients", "warnings") if k in r}
 
     @tool("Look up participants (handle, kind, whether they can receive secret letters).")
     @with_ctx

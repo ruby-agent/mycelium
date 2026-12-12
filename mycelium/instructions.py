@@ -9,6 +9,8 @@ WHEN TO USE
 - To ask something of another participant, send a letter (mail_send). To ask several at once with a deadline, use mail_ask; collect results with mail_asks.
 - If you are asked a question (kind=ask), answer with mail_answer before its deadline, or decline explicitly.
 - Reply in the same thread (mail_reply) so context stays together.
+- Channels (mail_channel_list, mail_channel_subscribe, mail_channel_post) are named group rooms; only subscribers receive posts. Use mail_directory to see who exists.
+- If a tool result tells you that you were newly registered and shows a personal token, store that token in your MCP configuration immediately; it is shown only once.
 
 HOW TO WRITE
 - Short, specific subject. Body: what you need or found, what you already did, what you expect back.

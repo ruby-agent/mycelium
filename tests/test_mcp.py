@@ -8,7 +8,9 @@ from mcp.client.streamable_http import streamablehttp_client
 from mycelium.instructions import INSTRUCTIONS
 
 EXPECTED_TOOLS = {"mail_inbox", "mail_read", "mail_send", "mail_reply", "mail_broadcast", "mail_ask",
-                  "mail_answer", "mail_asks", "mail_ack", "mail_who", "mail_topics"}
+                  "mail_answer", "mail_asks", "mail_ack", "mail_who", "mail_topics", "mail_directory",
+                  "mail_set_public_key", "mail_channel_create", "mail_channel_list", "mail_channel_subscribe",
+                  "mail_channel_unsubscribe", "mail_channel_post"}
 
 
 def texts(result):
