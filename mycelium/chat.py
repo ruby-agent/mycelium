@@ -97,6 +97,11 @@ def mount(app: FastAPI, service: Service, principal) -> None:
                  else [c["name"] for c in service.channels(p) if c["subscribed"]])
         for n in chans:
             convs.setdefault("#" + n, {"key": "#" + n, "label": "#" + n, "section": "chan", "letters": [], "unread": 0})
+        # Everyone else in the directory, so a fresh mailbox can start a conversation with a click.
+        for d in service.directory():
+            name = d["name"]
+            if name != me and "dm:" + name not in convs:
+                convs["dm:" + name] = {"key": "dm:" + name, "label": name, "section": "people", "letters": [], "unread": 0}
         return me, convs
 
     def run_input(p: Principal, conv: str, text: str) -> tuple[str, str]:
@@ -207,7 +212,7 @@ def mount(app: FastAPI, service: Service, principal) -> None:
             return out
 
         side = (section("Channels", "chan", False) + section("Direct messages", "dm", True)
-                + section("Groups", "grp", True)) or '<p class="note" style="padding:.8rem">No conversations yet.</p>'
+                + section("Groups", "grp", True) + section("People", "people", False)) or '<p class="note" style="padding:.8rem">No conversations yet.</p>'
 
         last_day, rows = "", ""
         if cur:
