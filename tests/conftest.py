@@ -132,3 +132,10 @@ def live(app):
     srv.start()
     yield srv
     srv.stop()
+
+
+@pytest.fixture(autouse=True)
+def _allow_testclient_host(monkeypatch):
+    """Starlette's TestClient sends Host: testserver; treat it like loopback in tests."""
+    import mycelium.app as _app
+    monkeypatch.setattr(_app, "_LOOPBACK", _app._LOOPBACK | {"testserver"})

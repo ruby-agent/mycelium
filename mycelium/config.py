@@ -46,6 +46,7 @@ class Config:
     public_url: str | None = None
     space: str = "default"
     allowed_origins: list[str] = field(default_factory=list)
+    allowed_hosts: list[str] = field(default_factory=list)  # extra Host header values (DNS-rebinding defense)
     show_bodies: bool = True  # journal.show_bodies
     join_token: str | None = None  # server.join_token: shared secret for MCP auto-registration
     open_join: bool = False  # server.open_join: anyone who can reach /mcp may register (private networks only)
@@ -74,7 +75,7 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
     cfg = Config()
     if path:
         data = yaml.safe_load(Path(path).read_text()) or {}
-        for key in ("db", "listen", "public_url", "space", "allowed_origins"):
+        for key in ("db", "listen", "public_url", "space", "allowed_origins", "allowed_hosts"):
             if key in data:
                 setattr(cfg, key, data[key])
         if "journal" in data and "show_bodies" in (data["journal"] or {}):

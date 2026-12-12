@@ -110,6 +110,11 @@ def build_mcp(service: Service) -> FastMCP:
                         content.append(TextContent(type="text", text=tail))
                 return CallToolResult(content=content, isError=is_error)
 
+            # Python 3.14+ (PEP 649): functools.wraps copies __annotate__, not __annotations__, so set both
+            # explicitly or FastMCP sees `ctx` as a required tool argument.
+            import inspect as _inspect
+            wrapper.__annotations__ = dict(fn.__annotations__)
+            wrapper.__signature__ = _inspect.signature(fn)
             wrapper.__doc__ = description or fn.__doc__
             return mcp.tool(name=fn.__name__, description=wrapper.__doc__)(wrapper)
         return deco

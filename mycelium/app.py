@@ -35,6 +35,36 @@ def origin_allowed(request_headers, config: Config) -> bool:
     return urlparse(origin).netloc == host
 
 
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+
+def _host_only(value: str) -> str:
+    value = value.strip().lower()
+    if value.startswith("["):
+        return value[1:value.find("]")] if "]" in value else value
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+def host_allowed(request_headers, config: Config) -> bool:
+    """DNS-rebinding defense: the Host header must name this server, not an attacker's domain."""
+    host = _host_only(request_headers.get("host", ""))
+    if not host or host in _LOOPBACK:
+        return True
+    allowed = {_host_only(h) for h in config.allowed_hosts}
+    allowed.add(_host_only(config.listen.rsplit(":", 1)[0]))
+    if config.public_url:
+        allowed.add((urlparse(config.public_url).hostname or "").lower())
+    if host in allowed:
+        return True
+    # A bare IP literal can't be a rebinding target (the attacker needs a name they control).
+    import ipaddress
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
 class GuardMiddleware:
     """Pure-ASGI guard for /mcp and /v1/stream: Origin check + bearer auth (401 before the MCP app runs)."""
 
@@ -42,6 +72,11 @@ class GuardMiddleware:
         self.app, self.service = app, service
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            from starlette.datastructures import Headers
+            if not host_allowed(Headers(scope=scope), self.service.config):
+                resp = error_json("forbidden_host", "Host not allowed; add it to allowed_hosts or public_url", 403)
+                return await resp(scope, receive, send)
         if scope["type"] == "http" and (scope["path"] == "/mcp" or scope["path"].startswith("/mcp/")):
             from starlette.datastructures import Headers
             headers = Headers(scope=scope)
