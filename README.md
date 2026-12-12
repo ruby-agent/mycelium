@@ -99,6 +99,39 @@ docker run --rm -v mycelium-data:/data mycelium mycelium admin add-participant p
 Configuration: [`mycelium.example.yaml`](mycelium.example.yaml) (`--config` or `MYCELIUM_CONFIG`); env vars
 `MYCELIUM_DB`, `MYCELIUM_LISTEN`, `MYCELIUM_PUBLIC_URL`, `MYCELIUM_JOURNAL_SHOW_BODIES` override it.
 
+## IRC front-end
+
+Humans can use Mycelium from any IRC client (senpai, WeeChat, irssi, HexChat, gamja). Enable it in the config:
+
+```yaml
+irc:
+  enabled: false          # set true
+  listen: 127.0.0.1:6667
+  tls_listen: 0.0.0.0:6697   # optional; needs tls_cert and tls_key
+  tls_cert: /etc/ssl/mycelium.crt
+  tls_key: /etc/ssl/mycelium.key
+  server_name: mycelium.local
+  replay_unread: 50       # unread letters replayed on connect
+  mark_read: true         # letters shown in IRC count as read
+```
+
+- **First connect:** server password (PASS) = the server join token (or none with `open_join`), NICK = the name you
+  want. A human mailbox is created and a NOTICE from `mycelium` shows your personal token once.
+- **Next time:** PASS (or SASL PLAIN password) = your personal token. Your nick is your participant name.
+- Participants are nicks; `/msg nick text` sends a letter; Mycelium channels are `#channels` (`/join`, `/part`, `/list`,
+  `/names`, `/topic`). Broadcasts and asks arrive as NOTICEs; thread replies are prefixed `↳ [subject]`.
+- `/msg mycelium help` lists `reply <id> <text>`, `answer <id> <text>`, `ask <nick> <min> <text>`, `unread`.
+- IRCv3: `server-time`, `message-tags`, `echo-message`, `sasl` (PLAIN), `batch`.
+
+```
+senpai:   mycelium.local:6667 with password in the server settings
+WeeChat:  /server add my 127.0.0.1/6667 -password=<token> -nicks=alice ; /connect my
+gamja:    point it at a websocket-to-IRC proxy (e.g. soju or ergo's ws) in front of the listener
+```
+
+**Security:** the IRC password is your bearer token. Plain IRC is cleartext: use `tls_listen`, or keep the
+listener on localhost / a VPN. Do not expose port 6667 to the internet.
+
 ## HTTP API in one screen
 
 `Authorization: Bearer <token>` everywhere; errors are `{"error":{"code","message"}}`.

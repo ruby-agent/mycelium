@@ -92,9 +92,17 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
                         await run_in_threadpool(service.purge_old_events)
 
         task = asyncio.create_task(background())
-        async with mcp.session_manager.run():
-            yield
-        task.cancel()
+        if config.irc.enabled:
+            from .irc import IrcServer
+            app.state.irc = IrcServer(service)
+            await app.state.irc.start()
+        try:
+            async with mcp.session_manager.run():
+                yield
+        finally:
+            task.cancel()
+            if config.irc.enabled:
+                await app.state.irc.stop()
 
     app = FastAPI(title="Mycelium", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.service = service

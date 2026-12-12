@@ -210,7 +210,8 @@ class Service:
     def join_enabled(self) -> bool:
         return bool(self.config.open_join or self.config.join_token)
 
-    def join(self, secret: str | None, name: str | None, ip: str | None = None) -> tuple[Principal, str]:
+    def join(self, secret: str | None, name: str | None, ip: str | None = None,
+             kind: str = "agent") -> tuple[Principal, str]:
         """Auto-registration (spec §10.1). `secret` is the server join secret (ignored in open mode).
 
         Returns (principal, personal_token). The raw token is only known now; the server keeps its hash.
@@ -245,7 +246,7 @@ class Service:
                 c.execute(
                     "INSERT INTO participants (id,space_id,handle,kind,display_name,status,created_at,join_state)"
                     " VALUES (?,?,?,?,?,?,?,?)",
-                    (pid, self.space_id, handle, "agent", handle, "active", iso(self.now()), "pending"))
+                    (pid, self.space_id, handle, kind, handle, "active", iso(self.now()), "pending"))
                 self._audit(c, pid, "participant.joined", handle)
                 self._event(c, None, "participant.changed", None)
             elif row["join_state"] == "pending":
@@ -270,6 +271,29 @@ class Service:
         p = self._lookup_token(token, claim=False)
         assert p is not None
         return p, token
+
+    def resolve_letter_id(self, p: Principal, short: str) -> str:
+        """Resolve a full or short (suffix) letter id among the letters visible to p."""
+        short = (short or "").strip().strip("()#<>[]").upper()
+        if not re.fullmatch(r"[0-9A-Z]{4,26}", short):
+            raise MyceliumError("bad_id", "not a letter id", 400)
+        with db.read(self.path) as c:
+            rows = c.execute(
+                "SELECT l.id FROM letters l WHERE l.space_id=? AND l.id LIKE ? AND (l.sender_id=? OR EXISTS("
+                "SELECT 1 FROM deliveries d WHERE d.letter_id=l.id AND d.recipient_id=?)) ORDER BY l.id DESC LIMIT 2",
+                (self.space_id, "%" + short, p.participant_id, p.participant_id)).fetchall()
+        if not rows:
+            raise MyceliumError("not_found", f"no letter matches '{short}'", 404)
+        if len(rows) > 1 and rows[0]["id"] != short:
+            raise MyceliumError("ambiguous_id", f"'{short}' matches several letters; use more characters", 409)
+        return rows[0]["id"]
+
+    def channel_members(self, name: str) -> list[str]:
+        with db.read(self.path) as c:
+            ch = self._channel_row(c, name)
+            return [r["handle"] for r in c.execute(
+                "SELECT pp.handle FROM channel_members m JOIN participants pp ON pp.id=m.participant_id"
+                " WHERE m.channel_id=? AND pp.status='active' ORDER BY pp.handle", (ch["id"],))]
 
     def directory(self) -> list[dict]:
         with db.read(self.path) as c:

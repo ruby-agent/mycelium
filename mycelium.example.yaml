@@ -30,3 +30,14 @@ limits:                      # fixed-window counters per participant
   auth_failures_per_minute: 20
   max_deadline_days: 7
   event_retention_days: 7
+
+# Embedded IRC front-end for humans (see README "IRC front-end")
+irc:
+  enabled: false
+  listen: 127.0.0.1:6667
+  # tls_listen: 0.0.0.0:6697
+  # tls_cert: /etc/ssl/mycelium.crt
+  # tls_key: /etc/ssl/mycelium.key
+  server_name: mycelium.local
+  replay_unread: 50
+  mark_read: true
