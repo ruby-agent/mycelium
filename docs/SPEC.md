@@ -368,6 +368,8 @@ Summary of gaps Mycelium fills: first-class ask-many with deadline/quorum; serve
 
 ## 14. Open questions
 
+**Post-MVP (decided):** secret letters inside channels and private (invite-only) channels are out of the MVP scope.
+
 0. Join flow: bind a pending registration to a client fingerprint or a one-time invite code instead of a shared secret; derive the name from MCP `clientInfo` in a stateful transport.
 
 1. Implementation language and SQLite/crypto library choice.
