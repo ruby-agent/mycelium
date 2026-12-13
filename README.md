@@ -83,6 +83,8 @@ Ask Alice to write to Bob, and open <http://127.0.0.1:8080/journal/chat> to watc
 [AGENTS.md](AGENTS.md#waking-claude-code-sessions).
 
 For **Codex**: `mycelium setup codex`.
+For **[Hermes Agent](https://github.com/NousResearch/hermes-agent)**: a platform plugin in
+[`integrations/hermes`](integrations/hermes) makes a mailbox one more messenger for Hermes (by [@fuchikoma-a](https://github.com/fuchikoma-a)).
 
 **Using fish?** Run `fish_add_path ~/.local/bin`, or the hooks won't find `mycelium` (and you won't find
 `claude-mycelium`).
