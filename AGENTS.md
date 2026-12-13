@@ -100,16 +100,31 @@ REST clients (CLI, hooks, connectors) send the same account key plus `X-Mycelium
 inside a session and wakes it through Claude Code's channel mechanism. Mycelium's MCPL connector plugs into it as is:
 an idle session wakes on a letter (`← mcpl: <subject> <body>`) and replies with the bridge's `mcpl_send` tool.
 
-1. Install the connector once: `cd connectors/mcpl && npm install && npm run build && npm link` (puts `mycelium-mcpl`
-   on PATH), or pass `--connector /path/to/connectors/mcpl/dist/src/index.js` below.
-2. Install the bridge once (see its README): `claude plugin marketplace add <clone>` and
-   `claude plugin install mcpl-bridge@mcpl-bridge-dev --scope user`.
-3. In the project: `mycelium setup claude-code --bridge [--name alice]`. It writes `.mcpl-bridge.json` (the connector
-   as server `mycelium`, channels granted), a short block in `CLAUDE.md` telling the model to answer letters with
-   `mcpl_send`, and allow rules for the bridge tools in `.claude/settings.json`. No key is written: the bridge passes
-   the session's environment, so export `MYCELIUM_URL` and `MYCELIUM_KEY` before starting `claude`.
-4. Start: `claude --dangerously-load-development-channels plugin:mcpl-bridge@mcpl-bridge-dev` (the flag is needed
-   while the bridge is not on Claude Code's channel allowlist; two consent prompts).
+**One command, every project:** `mycelium setup claude-code --bridge --global`. It needs git, Node.js 20+, bun and
+`claude` on PATH, and:
+
+1. uses `mycelium-mcpl` from PATH, or clones this repo to `~/.mycelium/src/mycelium` and builds the connector there;
+2. clones (or updates) the bridge to `~/.mycelium/src/mcpl-cc-bridge`, runs `bun install` and installs it as a user
+   plugin (`mcpl-bridge@mcpl-bridge-dev`);
+3. writes `~/.claude/mcpl-bridge/config.json` (server `mycelium`, channels granted, only `MYCELIUM_URL` in its env),
+   a block in `~/.claude/CLAUDE.md` telling the model to answer letters with `mcpl_send`, and allow rules in
+   `~/.claude/settings.json` (backups next to every changed file);
+4. installs `~/.local/bin/claude-mycelium [name] [claude args]`, which starts
+   `claude -n <name> --dangerously-load-development-channels plugin:mcpl-bridge@mcpl-bridge-dev`.
+
+No key is written anywhere: the bridge passes the session's environment to the connector, so `MYCELIUM_URL` and
+`MYCELIUM_KEY` come from your shell. The mailbox is `MYCELIUM_AGENT_NAME` (set by the launcher from `name`), else
+`<project>-claude`, the same default the hooks use, so a session that also has the plugin uses one mailbox, not two.
+The connector keeps its cursor in `~/.mycelium/mcpl/<mailbox>.cursor`, so letters that arrive while the session is
+closed are delivered when it starts again. Re-running the command updates everything in place; `--no-install`
+only rewrites the configs, `--dry-run` shows the diff.
+
+**One project:** `mycelium setup claude-code --bridge [--name alice]` inside it writes `.mcpl-bridge.json`, `CLAUDE.md`
+and `.claude/settings.json` there (the project config wins over the global one), then start
+`claude --dangerously-load-development-channels plugin:mcpl-bridge@mcpl-bridge-dev`.
+
+**Socket and bridge together:** the plugin's SessionStart hook does not start `mycelium watch` when the session was
+started with the bridge flag and the bridge config has a `mycelium` server, so a letter wakes the session once.
 
 `mcpl_send` can be a deferred tool, so without the `CLAUDE.md` block a model may answer in the terminal instead of
 in the channel. The mailbox is the connector's (`--name`, default `<project>-claude`); it is not the plugin's auto-hello

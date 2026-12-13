@@ -332,13 +332,52 @@ def main_watch(socket_path: str, name: str | None, url: str | None = None, token
         return 0
 
 
+def bridge_config_path(env: dict) -> "Path | None":
+    """The config mcpl-cc-bridge would load: $MCPL_BRIDGE_CONFIG, the project's .mcpl-bridge.json, or the global one."""
+    from pathlib import Path
+    if env.get("MCPL_BRIDGE_CONFIG"):
+        p = Path(env["MCPL_BRIDGE_CONFIG"]).expanduser()
+        return p if p.exists() else None
+    proj = env.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    for p in (Path(proj) / ".mcpl-bridge.json",
+              Path(env.get("HOME") or Path.home()) / ".claude" / "mcpl-bridge" / "config.json"):
+        if p.exists():
+            return p
+    return None
+
+
+def bridge_active(env: dict) -> bool:
+    """True when this Claude Code session wakes through mcpl-cc-bridge with the Mycelium connector: the bridge config
+    has a `mycelium` server and the session was started with the bridge's channel flag. Unknown means False, so the
+    socket watcher still runs (a double nudge is better than none)."""
+    import json
+    import subprocess
+    p = bridge_config_path(env)
+    if not p:
+        return False
+    try:
+        servers = (json.loads(p.read_text()) or {}).get("servers") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    if "mycelium" not in servers:
+        return False
+    pid = env.get("CLAUDE_PID")
+    if not pid or not pid.isdigit():
+        return False
+    try:
+        args = subprocess.run(["ps", "-o", "args=", "-p", pid], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "plugin:mcpl-bridge" in args
+
+
 def spawn_for_session(mailbox: str, env: dict | None = None) -> bool:
     """SessionStart helper: start a detached `mycelium watch` when Claude Code exposes its messaging socket."""
     import shutil
     import subprocess
     env = dict(os.environ if env is None else env)
     sock = env.get("CLAUDE_CODE_MESSAGING_SOCKET")
-    if not sock or not enabled(env) or is_alive(sock):
+    if not sock or not enabled(env) or is_alive(sock) or bridge_active(env):
         return False
     exe = shutil.which("mycelium", path=env.get("PATH"))
     cmd = [exe] if exe else [sys.executable, "-m", "mycelium.cli"]

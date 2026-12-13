@@ -1,6 +1,8 @@
 import { McplConnection, method } from '@animalabs/mcpl-core';
 import type { JsonRpcId } from '@animalabs/mcpl-core';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { MyceliumClient, MyceliumHttpError } from './client.js';
 import type { SseEvent } from './client.js';
 import { EMPTY_GRANT, buildReceipt, capabilityGranted, narrowGrant, parsePolicy } from './mcpl05.js';
@@ -24,13 +26,23 @@ export interface Options {
   backoffMaxMs: number;
 }
 
-export function optionsFromEnv(env = process.env): Options {
+/** Default mailbox when MYCELIUM_AGENT_NAME is unset (and no legacy MYCELIUM_TOKEN): `<project>-claude`, the same
+ * default the Claude Code hooks use, from CLAUDE_PROJECT_DIR or the working directory the host started us in. */
+export function defaultAgentName(env = process.env, cwd = process.cwd()): string {
+  const dir = env.CLAUDE_PROJECT_DIR || cwd;
+  const base = basename(dir.replace(/\/+$/, '')) || 'agent';
+  return `${base.replace(/[^A-Za-z0-9._-]+/g, '-')}-claude`;
+}
+
+export function optionsFromEnv(env = process.env, cwd = process.cwd()): Options {
   const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+  const agent = env.MYCELIUM_AGENT_NAME || (env.MYCELIUM_TOKEN ? undefined : defaultAgentName(env, cwd));
+  const home = env.HOME || homedir();
   return {
     url: env.MYCELIUM_URL ?? 'http://127.0.0.1:8080',
     token: env.MYCELIUM_TOKEN ?? env.MYCELIUM_KEY ?? '',
-    agent: env.MYCELIUM_AGENT_NAME || undefined,
-    cursorFile: env.MYCELIUM_CURSOR_FILE || undefined,
+    agent,
+    cursorFile: env.MYCELIUM_CURSOR_FILE || (agent ? join(home, '.mycelium', 'mcpl', `${agent}.cursor`) : undefined),
     channelPollMs: num(env.MYCELIUM_CHANNEL_POLL_MS, 30_000),
     dmThreadMinutes: num(env.MYCELIUM_DM_THREAD_MINUTES, 30),
     backoffMinMs: num(env.MYCELIUM_BACKOFF_MIN_MS, 500),
@@ -322,7 +334,7 @@ export class MyceliumConnector {
     }
     if (e.id) {
       this.lastEventId = e.id;
-      if (this.opts.cursorFile) { try { writeFileSync(this.opts.cursorFile, e.id); } catch (err) { log('cursor write failed:', (err as Error).message); } }
+      if (this.opts.cursorFile) { try { mkdirSync(dirname(this.opts.cursorFile), { recursive: true }); writeFileSync(this.opts.cursorFile, e.id); } catch (err) { log('cursor write failed:', (err as Error).message); } }
     }
   }
 

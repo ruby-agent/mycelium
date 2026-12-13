@@ -84,7 +84,11 @@ def cmd_setup(args) -> int:
         if getattr(args, "bridge", False):
             if args.target != "claude-code":
                 raise agent_setup.SetupError("--bridge is for claude-code only")
-            return agent_setup.setup_claude_bridge(args.url, args.dry_run, agent=args.name, connector=args.connector)
+            if args.glob:
+                return agent_setup.setup_claude_bridge_global(args.url, args.dry_run, connector=args.connector,
+                                                              install=not args.no_install)
+            return agent_setup.setup_claude_bridge(args.url, args.dry_run, agent=args.name, connector=args.connector,
+                                                       install=not args.no_install)
         fn = agent_setup.setup_codex if args.target == "codex" else agent_setup.setup_claude
         return fn(args.url, keys, args.dry_run)
     except agent_setup.SetupError as e:
@@ -305,6 +309,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="claude-code: set up this project for waking via mcpl-cc-bridge (.mcpl-bridge.json, CLAUDE.md, allow rules)")
     p.add_argument("--name", help="--bridge: mailbox name (default $MYCELIUM_AGENT_NAME or <project>-claude)")
     p.add_argument("--connector", help="--bridge: path to the MCPL connector (default `mycelium-mcpl` on PATH)")
+    p.add_argument("--global", dest="glob", action="store_true",
+                   help="--bridge: for every project: install connector + bridge, user-level config, `claude-mycelium` launcher")
+    p.add_argument("--no-install", action="store_true", help="--bridge: only write configs, do not install the connector or the bridge")
     p.set_defaults(fn=cmd_setup)
 
     p = sub.add_parser("admin", help="manage participants (local, operates on the DB directly)")

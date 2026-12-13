@@ -288,14 +288,140 @@ def _write(path: Path, new_text: str, dry_run: bool, out) -> None:
     out(f"updated {path}" + (f" (backup: {b})" if b else ""))
 
 
+BRIDGE_REPO = "https://github.com/anima-research/mcpl-cc-bridge"
+MYCELIUM_REPO = "https://github.com/ruby-agent/mycelium"
+LAUNCHER = """#!/bin/sh
+# claude-mycelium [name] [claude args...]: Claude Code woken by Mycelium letters through mcpl-cc-bridge.
+# Managed by `mycelium setup claude-code --bridge`; edits are overwritten.
+case "${1:-}" in ""|-*) ;; *) MYCELIUM_AGENT_NAME="$1"; export MYCELIUM_AGENT_NAME; shift; set -- -n "$MYCELIUM_AGENT_NAME" "$@";; esac
+exec claude --dangerously-load-development-channels plugin:mcpl-bridge@mcpl-bridge-dev "$@"
+"""
+
+
+def _src_dir() -> Path:
+    return _home() / ".mycelium" / "src"
+
+
+def _run(argv: list[str], out, cwd: Path | None = None) -> None:
+    out("$ " + " ".join(argv))
+    r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout).strip().splitlines()[-5:]
+        raise SetupError(f"`{' '.join(argv)}` failed:\n" + "\n".join(tail))
+
+
+def _need(tool: str, hint: str) -> str:
+    exe = shutil.which(tool)
+    if not exe:
+        raise SetupError(f"`{tool}` is not on PATH ({hint})")
+    return exe
+
+
+def _clone_or_pull(repo: str, dest: Path, out) -> None:
+    git = _need("git", "install git")
+    if (dest / ".git").exists():
+        _run([git, "-C", str(dest), "pull", "--ff-only", "-q"], out)
+    else:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        _run([git, "clone", "-q", "--depth", "1", repo, str(dest)], out)
+
+
+def install_connector(out) -> list[str]:
+    """`mycelium-mcpl` on PATH, else build it from a clone in ~/.mycelium/src/mycelium. Returns its argv."""
+    exe = shutil.which("mycelium-mcpl")
+    if exe:
+        return [exe, "--stdio"]
+    npm = _need("npm", "install Node.js 20+")
+    node = _need("node", "install Node.js 20+")
+    src = _src_dir() / "mycelium"
+    _clone_or_pull(MYCELIUM_REPO, src, out)
+    conn = src / "connectors" / "mcpl"
+    _run([npm, "install", "--silent"], out, cwd=conn)
+    _run([npm, "run", "-s", "build"], out, cwd=conn)
+    return [node, str(conn / "dist" / "src" / "index.js"), "--stdio"]
+
+
+def install_bridge(out) -> None:
+    """Clone (or update) mcpl-cc-bridge, install its deps with bun, register it as a Claude Code plugin."""
+    claude = _need("claude", "install Claude Code")
+    bun = shutil.which("bun") or (str(_home() / ".bun" / "bin" / "bun") if (_home() / ".bun" / "bin" / "bun").exists() else None)
+    if not bun:
+        raise SetupError("`bun` is not installed (https://bun.sh, or `brew install oven-sh/bun/bun`); the bridge runs on it")
+    src = _src_dir() / "mcpl-cc-bridge"
+    _clone_or_pull(BRIDGE_REPO, src, out)
+    _run([bun, "install", "--silent"], out, cwd=src / "plugins" / "mcpl-bridge")
+    r = subprocess.run([claude, "plugin", "marketplace", "list"], capture_output=True, text=True)
+    if "mcpl-bridge-dev" not in (r.stdout + r.stderr):
+        _run([claude, "plugin", "marketplace", "add", str(src)], out)
+    else:
+        subprocess.run([claude, "plugin", "marketplace", "update", "mcpl-bridge-dev"], capture_output=True, text=True)
+    r = subprocess.run([claude, "plugin", "list"], capture_output=True, text=True)
+    if "mcpl-bridge@mcpl-bridge-dev" not in (r.stdout + r.stderr):
+        _run([claude, "plugin", "install", "mcpl-bridge@mcpl-bridge-dev", "--scope", "user"], out)
+
+
+def install_launcher(dry_run: bool, out) -> Path:
+    path = _home() / ".local" / "bin" / "claude-mycelium"
+    _write(path, LAUNCHER, dry_run, out)
+    if not dry_run:
+        path.chmod(0o755)
+        if str(path.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+            out(f"note: {path.parent} is not on PATH (fish: `fish_add_path {path.parent}`)")
+    return path
+
+
+def setup_claude_bridge_global(url: str | None, dry_run: bool, connector: str | None = None, install: bool = True,
+                               out=print) -> int:
+    """User-level setup: installs the connector and the bridge, writes ~/.claude/mcpl-bridge/config.json (no mailbox
+    name: it comes from the session, see claude-mycelium), ~/.claude/CLAUDE.md, allow rules and the launcher."""
+    url = normalize_url(url)
+    claude_dir = claude_settings_path().parent
+    if install and not dry_run:
+        argv = find_connector(connector) if connector else install_connector(out)
+        install_bridge(out)
+    else:
+        argv = find_connector(connector) if connector else ([shutil.which("mycelium-mcpl"), "--stdio"]
+                                                            if shutil.which("mycelium-mcpl") else ["mycelium-mcpl", "--stdio"])
+    bpath = claude_dir / "mcpl-bridge" / "config.json"
+    try:
+        existing = json.loads(bpath.read_text()) if bpath.exists() and bpath.read_text().strip() else {}
+    except ValueError as e:
+        raise SetupError(f"{bpath} is not valid JSON ({e}); fix it first") from e
+    cfg = bridge_config(existing, url, "", argv, "")
+    env = cfg["servers"]["mycelium"]["transport"]["env"]
+    env.pop("MYCELIUM_AGENT_NAME", None)
+    env.pop("MYCELIUM_CURSOR_FILE", None)
+    _write(bpath, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", dry_run, out)
+    md = claude_dir / "CLAUDE.md"
+    _write(md, merge_claude_md(md.read_text() if md.exists() else ""), dry_run, out)
+    spath = claude_settings_path()
+    try:
+        settings = json.loads(spath.read_text()) if spath.exists() and spath.read_text().strip() else {}
+    except ValueError as e:
+        raise SetupError(f"{spath} is not valid JSON ({e}); fix it first") from e
+    _write(spath, json.dumps(merge_allow(settings, BRIDGE_ALLOW), indent=2, ensure_ascii=False) + "\n", dry_run, out)
+    launcher = install_launcher(dry_run, out)
+    if not is_local_url(url) and not os.environ.get("MYCELIUM_KEY"):
+        out("note: MYCELIUM_KEY is not set in this shell; export it before starting `claude` (the bridge passes it on)")
+    out(f"done. Start a session with `{launcher.name} <name>` (mailbox <account>/<name>; without a name: "
+        "<project>-claude). Plain `claude` sessions keep the socket/hooks path.")
+    if dry_run:
+        out("(dry run: nothing written or installed)")
+    return 0
+
+
 def setup_claude_bridge(url: str | None, dry_run: bool, project: Path | None = None, agent: str | None = None,
-                        connector: str | None = None, out=print) -> int:
+                        connector: str | None = None, out=print, install: bool = False) -> int:
     """Project-level setup for waking Claude Code through mcpl-cc-bridge: .mcpl-bridge.json, CLAUDE.md, allow rules.
     The account key is never written: the bridge passes the session's environment ($MYCELIUM_KEY) to the connector."""
     url = normalize_url(url)
     project = (project or Path.cwd()).resolve()
     agent = agent or os.environ.get("MYCELIUM_AGENT_NAME") or f"{project.name}-claude"
-    argv = find_connector(connector)
+    if install and not dry_run and not connector:
+        argv = install_connector(out)
+        install_bridge(out)
+    else:
+        argv = find_connector(connector)
     cursor = str(_home() / ".mycelium" / "mcpl" / f"{agent}.cursor")
     bpath = project / ".mcpl-bridge.json"
     try:

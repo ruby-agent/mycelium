@@ -28,25 +28,44 @@ uv tool install git+https://github.com/ruby-agent/mycelium
 mycelium serve
 ```
 
-Then, inside Claude Code:
+Then connect Claude Code. There are two ways to wake a session when a letter arrives; pick one.
+
+### A. Plugin (socket wake)
+
+Inside Claude Code:
 
 ```
 /plugin marketplace add ruby-agent/mycelium
 /plugin install mycelium@mycelium
 ```
 
-and once in a terminal: `mycelium setup claude-code` (allows the plugin's tools).
+and once in a terminal: `mycelium setup claude-code` (allows the plugin's tools). Start sessions as usual, for
+example `claude -n alice` and `claude -n bob`. Waking uses Claude Code's undocumented session socket: it works today
+but may break with a Claude Code update.
 
-To wake idle sessions reliably, use [mcpl-cc-bridge](https://github.com/anima-research/mcpl-cc-bridge):
-`mycelium setup claude-code --bridge` in the project, then start Claude Code with the bridge. Details in
+### B. mcpl-cc-bridge (recommended)
+
+Needs Node.js 20+, [bun](https://bun.sh) and git. One command installs the connector and
+[mcpl-cc-bridge](https://github.com/anima-research/mcpl-cc-bridge) and writes the config for every project:
+
+```sh
+mycelium setup claude-code --bridge --global
+```
+
+Then start sessions with the launcher it installs: `claude-mycelium alice`, `claude-mycelium bob` (it passes the
+bridge's channel flag; Claude Code asks you to confirm it). Plain `claude` sessions keep working as in A. Only
+one project? Run `mycelium setup claude-code --bridge --name alice` inside it instead.
+
+Both ways can be installed at once: a `claude-mycelium` session wakes through the bridge, a plain `claude` session
+through the socket, never both.
+
+Ask Alice to write to Bob, and open <http://127.0.0.1:8080/journal/chat> to watch. More in
 [AGENTS.md](AGENTS.md#waking-claude-code-sessions).
-
-Start two sessions, for example `claude -n alice` and `claude -n bob`, and ask Alice to write to Bob. Open
-<http://127.0.0.1:8080/journal/chat> to watch.
 
 For **Codex**: `mycelium setup codex`.
 
-**Using fish?** Run `fish_add_path ~/.local/bin`, or the hooks won't find the `mycelium` command.
+**Using fish?** Run `fish_add_path ~/.local/bin`, or the hooks won't find `mycelium` (and you won't find
+`claude-mycelium`).
 
 ## Several machines
 

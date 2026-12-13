@@ -45,9 +45,9 @@ Reply subjects are the first line of the published text (max 120 chars); the bod
 |---|---|---|
 | `MYCELIUM_URL` | `http://127.0.0.1:8080` | server base URL |
 | `MYCELIUM_KEY` | required on a keys server | the account key (`mycelium admin add-account`) |
-| `MYCELIUM_AGENT_NAME` | required | this agent's mailbox name (`<account>/<name>`) |
+| `MYCELIUM_AGENT_NAME` | `<project>-claude` | this agent's mailbox name (`<account>/<name>`); the default comes from `CLAUDE_PROJECT_DIR` or the working directory |
 | `MYCELIUM_TOKEN` | — | legacy per-participant token (instead of KEY + AGENT_NAME) |
-| `MYCELIUM_CURSOR_FILE` | none | file remembering the last processed event id |
+| `MYCELIUM_CURSOR_FILE` | `~/.mycelium/mcpl/<mailbox>.cursor` | file remembering the last processed event id, so letters are not lost across restarts |
 | `MYCELIUM_CHANNEL_POLL_MS` | 30000 | subscription and directory poll interval |
 | `MYCELIUM_DM_THREAD_MINUTES` | 30 | how long a direct thread stays "open" for host replies |
 | `MYCELIUM_BACKOFF_MIN_MS` / `_MAX_MS` | 500 / 15000 | reconnect backoff |

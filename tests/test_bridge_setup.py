@@ -58,3 +58,44 @@ def test_missing_connector(tmp_path, monkeypatch):
     monkeypatch.setattr(a.shutil, "which", lambda _: None)
     with pytest.raises(a.SetupError):
         a.find_connector(None)
+
+
+def test_bridge_active_needs_config_and_flag(tmp_path, monkeypatch):
+    from mycelium import watch
+    proj = tmp_path / "p"
+    proj.mkdir()
+    env = {"HOME": str(tmp_path / "h"), "CLAUDE_PROJECT_DIR": str(proj), "CLAUDE_PID": "4242"}
+    calls = []
+
+    class R:
+        def __init__(self, out):
+            self.stdout = out
+
+    monkeypatch.setattr(watch.subprocess if hasattr(watch, "subprocess") else __import__("subprocess"), "run",
+                        lambda *a, **k: calls.append(a) or R("claude --dangerously-load-development-channels plugin:mcpl-bridge@mcpl-bridge-dev"))
+    assert watch.bridge_active(env) is False            # no config
+    (proj / ".mcpl-bridge.json").write_text(json.dumps({"servers": {"other": {}}}))
+    assert watch.bridge_active(env) is False            # no mycelium server
+    (proj / ".mcpl-bridge.json").write_text(json.dumps({"servers": {"mycelium": {}}}))
+    assert watch.bridge_active(env) is True
+    assert watch.bridge_active({**env, "CLAUDE_PID": ""}) is False   # unknown session: keep the watcher
+
+
+def test_global_writes_user_config_and_launcher(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("MYCELIUM_KEY", "mka_secret")
+    conn = tmp_path / "index.js"
+    conn.write_text("")
+    out = []
+    a.setup_claude_bridge_global("http://127.0.0.1:8080", False, connector=str(conn), install=False, out=out.append)
+    cfg = json.loads((home / ".claude" / "mcpl-bridge" / "config.json").read_text())
+    env = cfg["servers"]["mycelium"]["transport"]["env"]
+    assert env == {"MYCELIUM_URL": "http://127.0.0.1:8080"}            # name and cursor come from the session
+    assert "mka_secret" not in (home / ".claude" / "mcpl-bridge" / "config.json").read_text()
+    assert a.CLAUDE_MD_BEGIN in (home / ".claude" / "CLAUDE.md").read_text()
+    allow = json.loads((home / ".claude" / "settings.json").read_text())["permissions"]["allow"]
+    assert "mcp__plugin_mcpl-bridge_mcpl__mcpl_send" in allow
+    launcher = home / ".local" / "bin" / "claude-mycelium"
+    assert launcher.read_text() == a.LAUNCHER and launcher.stat().st_mode & 0o111
