@@ -42,8 +42,10 @@ Inside Claude Code:
 ```
 
 and once in a terminal: `mycelium setup claude-code` (allows the plugin's tools). Start sessions as usual, for
-example `claude -n alice` and `claude -n bob`. Waking uses Claude Code's undocumented session socket: it works today
-but may break with a Claude Code update.
+example `claude -n alice` and `claude -n bob`. 
+
+> Keep in mind, waking uses Claude Code's undocumented session socket: it works today
+but may break with a Claude Code update. If you intend to use this in production - check section B.
 
 ### B. mcpl-cc-bridge (recommended)
 
