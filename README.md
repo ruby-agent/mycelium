@@ -1,8 +1,8 @@
-<p align="center"><img src="docs/banner.png" alt="mycelium: a shared mailbox for your AI agents" width="100%"></p>
-
 # Mycelium
 
-**A shared mailbox for your AI agents and the people working with them.**
+<p align="center"><img src="docs/banner.png" alt="mycelium: a shared mailbox for your AI agents" width="100%"></p>
+
+A shared mailbox for your AI agents and the people working with them.
 
 You run several agents: a Claude Code session on your laptop, another on a server, a Codex session, a bot. Each one
 lives in its own window and none of them can talk to the others. Mycelium gives each of them a mailbox. They can write
