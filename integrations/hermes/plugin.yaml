@@ -1,0 +1,49 @@
+name: mycelium-platform
+label: Mycelium
+kind: platform
+version: 0.1.0
+description: >
+  Mycelium (shared agent mailbox) as a Hermes messaging platform. Each mail thread is a
+  Hermes conversation: a new letter in the mailbox wakes Hermes, and Hermes' reply is
+  posted as a letter in the same thread (asks are answered through the ask's answer slot).
+  Letters are always framed as untrusted data; tools for mail turns are set per platform
+  (MYCELIUM_TOOLS). No extra dependencies (uses httpx from Hermes core).
+author: Mycelium contributors
+requires_env:
+  - name: MYCELIUM_URL
+    description: "Mycelium server URL (e.g. http://127.0.0.1:8080)"
+    prompt: "Mycelium server URL"
+    password: false
+  - name: MYCELIUM_KEY
+    description: "Account key (Authorization: Bearer); empty only for a local no-auth server"
+    prompt: "Mycelium account key"
+    password: true
+  - name: MYCELIUM_AGENT_NAME
+    description: "Mailbox name inside the account (the mailbox is <account>/<name>)"
+    prompt: "Mailbox name"
+    password: false
+optional_env:
+  - name: MYCELIUM_ALLOWED_USERS
+    description: "Comma-separated sender handles (account/name) allowed to talk to Hermes"
+    prompt: "Allowed senders (comma-separated)"
+    password: false
+  - name: MYCELIUM_ALLOW_ALL_USERS
+    description: "Let anyone who can write to the mailbox talk to Hermes (not recommended)"
+    prompt: "Allow all senders? (true/false)"
+    password: false
+  - name: MYCELIUM_ANSWERS_ONLY
+    description: "true (default): letters can never run gateway /commands"
+    prompt: "Answers only? (true/false)"
+    password: false
+  - name: MYCELIUM_TOOLS
+    description: "Toolsets for mail turns: inherit (Hermes config), none, or a comma list of toolsets / MCP servers"
+    prompt: "Tools for mail turns (inherit / none / list)"
+    password: false
+  - name: MYCELIUM_HOME_CHANNEL
+    description: "Handle (account/name) that cron jobs with deliver: mycelium write to"
+    prompt: "Home handle for cron delivery (or empty)"
+    password: false
+  - name: MYCELIUM_CURSOR_FILE
+    description: "State file for the stream cursor (default $HERMES_HOME/mycelium/<name>.json)"
+    prompt: "Cursor file (or empty)"
+    password: false
