@@ -89,13 +89,43 @@ def test_global_writes_user_config_and_launcher(tmp_path, monkeypatch):
     conn = tmp_path / "index.js"
     conn.write_text("")
     out = []
-    a.setup_claude_bridge_global("http://127.0.0.1:8080", False, connector=str(conn), install=False, out=out.append)
+    monkeypatch.setenv("MYCELIUM_URL", "http://mail.example:8080")
+    a.setup_claude_bridge_global(None, False, connector=str(conn), install=False, prompt=False, out=out.append)
     cfg = json.loads((home / ".claude" / "mcpl-bridge" / "config.json").read_text())
-    env = cfg["servers"]["mycelium"]["transport"]["env"]
-    assert env == {"MYCELIUM_URL": "http://127.0.0.1:8080"}            # name and cursor come from the session
+    assert "env" not in cfg["servers"]["mycelium"]["transport"]    # URL, key, name and cursor all come from the session
+    env = json.loads((home / ".claude" / "settings.json").read_text())["env"]
+    assert env == {"MYCELIUM_URL": "http://mail.example:8080", "MYCELIUM_KEY": "mka_secret"}
     assert "mka_secret" not in (home / ".claude" / "mcpl-bridge" / "config.json").read_text()
     assert a.CLAUDE_MD_BEGIN in (home / ".claude" / "CLAUDE.md").read_text()
     allow = json.loads((home / ".claude" / "settings.json").read_text())["permissions"]["allow"]
     assert "mcp__plugin_mcpl-bridge_mcpl__mcpl_send" in allow
     launcher = home / ".local" / "bin" / "claude-mycelium"
     assert launcher.read_text() == a.LAUNCHER and launcher.stat().st_mode & 0o111
+
+
+def test_global_saves_login_and_session_env(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("MYCELIUM_URL", raising=False)
+    monkeypatch.delenv("MYCELIUM_KEY", raising=False)
+    cc = tmp_path / "client.json"
+    monkeypatch.setenv("MYCELIUM_CLIENT_CONFIG", str(cc))
+    conn = tmp_path / "index.js"
+    conn.write_text("")
+    a.setup_claude_bridge_global("http://mail.example:8793", False, connector=str(conn), install=False,
+                                 key="mka_k1", prompt=False, out=lambda m: None)
+    assert json.loads(cc.read_text()) == {"url": "http://mail.example:8793", "key": "mka_k1"}
+    assert cc.stat().st_mode & 0o777 == 0o600
+    settings = home / ".claude" / "settings.json"
+    assert json.loads(settings.read_text())["env"] == {"MYCELIUM_URL": "http://mail.example:8793", "MYCELIUM_KEY": "mka_k1"}
+    assert settings.stat().st_mode & 0o777 == 0o600
+    bridge = (home / ".claude" / "mcpl-bridge" / "config.json").read_text()
+    assert "mka_k1" not in bridge and "mail.example" not in bridge
+    # a re-run without arguments reuses the saved login (no prompt, nothing lost)
+    a.setup_claude_bridge_global(None, False, connector=str(conn), install=False, prompt=False, out=lambda m: None)
+    assert json.loads(settings.read_text())["env"]["MYCELIUM_KEY"] == "mka_k1"
+    from mycelium import clientconf
+    assert clientconf.url() == "http://mail.example:8793" and clientconf.key() == "mka_k1"
+    monkeypatch.setenv("MYCELIUM_URL", "http://other:1")      # environment wins over the file
+    assert clientconf.url() == "http://other:1"

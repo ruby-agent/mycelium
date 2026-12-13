@@ -34,13 +34,21 @@ export function defaultAgentName(env = process.env, cwd = process.cwd()): string
   return `${base.replace(/[^A-Za-z0-9._-]+/g, '-')}-claude`;
 }
 
+/** ~/.mycelium/client.json (written by `mycelium login` / `setup --global`), used when the env has no URL/key. */
+export function clientConfig(env = process.env): { url?: string; key?: string } {
+  const p = env.MYCELIUM_CLIENT_CONFIG || join(env.HOME || homedir(), '.mycelium', 'client.json');
+  try { const d = JSON.parse(readFileSync(p, 'utf8')); return d && typeof d === 'object' ? d : {}; } catch { return {}; }
+}
+
 export function optionsFromEnv(env = process.env, cwd = process.cwd()): Options {
   const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
   const agent = env.MYCELIUM_AGENT_NAME || (env.MYCELIUM_TOKEN ? undefined : defaultAgentName(env, cwd));
   const home = env.HOME || homedir();
+  const file = clientConfig(env);
   return {
-    url: env.MYCELIUM_URL ?? 'http://127.0.0.1:8080',
-    token: env.MYCELIUM_TOKEN ?? env.MYCELIUM_KEY ?? '',
+    url: (env.MYCELIUM_URL ?? file.url ?? 'http://127.0.0.1:8080').replace(/\/+$/, ''),
+    // an explicitly set (even empty) env var wins; the file only fills what the environment leaves undefined
+    token: env.MYCELIUM_TOKEN ?? env.MYCELIUM_KEY ?? file.key ?? '',
     agent,
     cursorFile: env.MYCELIUM_CURSOR_FILE || (agent ? join(home, '.mycelium', 'mcpl', `${agent}.cursor`) : undefined),
     channelPollMs: num(env.MYCELIUM_CHANNEL_POLL_MS, 30_000),
@@ -115,6 +123,8 @@ export class MyceliumConnector {
 
   private streamCtl: AbortController | null = null;
   private streamConnected = false;
+  private lastError: string | null = null;
+  private backfillPending = false;   // no cursor at startup: push unread letters once, then follow the stream
   private lastEventId: string | null = null;
   private seen = new Set<string>();
 
@@ -133,6 +143,7 @@ export class MyceliumConnector {
     this.client = new MyceliumClient(opts.url, opts.token, opts.agent);
     if (opts.cursorFile) {
       try { this.lastEventId = readFileSync(opts.cursorFile, 'utf8').trim() || null; } catch { /* first run */ }
+      if (!this.lastEventId) this.backfillPending = true;
     }
   }
 
@@ -263,7 +274,9 @@ export class MyceliumConnector {
     const status = {
       me: this.me || null,
       mcpl: this.mcplEnabled,
+      url: this.opts.url,
       streamConnected: this.streamConnected,
+      lastError: this.lastError,
       lastEventId: this.lastEventId,
       channelsRegistered: this.registered ? [...this.descriptors.keys()] : [],
       closedChannels: [...this.closedChannels],
@@ -307,14 +320,15 @@ export class MyceliumConnector {
         if (!this.registered) await this.refreshChannels(true);
         await this.client.stream(
           this.lastEventId, signal,
-          () => { this.streamConnected = true; delay = this.opts.backoffMinMs; log(`stream connected as ${this.me}` + (this.lastEventId ? ` (resuming after ${this.lastEventId})` : '')); },
+          () => { this.streamConnected = true; this.lastError = null; delay = this.opts.backoffMinMs; log(`stream connected as ${this.me} at ${this.opts.url}` + (this.lastEventId ? ` (resuming after ${this.lastEventId})` : '')); if (this.backfillPending) void this.backfill(); },
           (e) => this.onEvent(e),
         );
         if (signal.aborted) break;
         log('stream ended; reconnecting');
       } catch (e) {
         if (signal.aborted) break;
-        log(`stream error: ${(e as Error).message}; reconnecting in ${delay}ms`);
+        this.lastError = `${(e as Error).message} (server ${this.opts.url})`;
+        log(`stream error: ${this.lastError}; reconnecting in ${delay}ms`);
         if (e instanceof MyceliumHttpError && (e.status === 401 || e.status === 403)) delay = this.opts.backoffMaxMs;
       }
       this.streamConnected = false;
@@ -324,6 +338,21 @@ export class MyceliumConnector {
       void this.refreshChannels(false);
     }
     this.streamConnected = false;
+  }
+
+  /** First start without a cursor: letters that arrived before the connector existed are still unread on the server;
+   * push them (oldest first) so they are not left to the hooks alone. Peeks only, never marks read. */
+  private async backfill(): Promise<void> {
+    this.backfillPending = false;
+    try {
+      const r = await this.client.request('GET', '/inbox?state=unread&limit=50');
+      const items: Array<{ id?: string }> = Array.isArray(r?.items) ? r.items : [];
+      const ids = items.map((i) => i.id).filter((x): x is string => typeof x === 'string').reverse();
+      if (ids.length) log(`first start: pushing ${ids.length} unread letter(s)`);
+      for (const id of ids) await this.deliverLetter(id);
+    } catch (e) {
+      log('first-start backfill failed:', (e as Error).message);
+    }
   }
 
   private async onEvent(e: SseEvent): Promise<void> {

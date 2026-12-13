@@ -139,3 +139,9 @@ def _allow_testclient_host(monkeypatch):
     """Starlette's TestClient sends Host: testserver; treat it like loopback in tests."""
     import mycelium.app as _app
     monkeypatch.setattr(_app, "_LOOPBACK", _app._LOOPBACK | {"testserver"})
+
+
+@pytest.fixture(autouse=True)
+def _no_user_client_config(monkeypatch, tmp_path):
+    """Never read the developer's ~/.mycelium/client.json in tests."""
+    monkeypatch.setenv("MYCELIUM_CLIENT_CONFIG", str(tmp_path / "no-client.json"))

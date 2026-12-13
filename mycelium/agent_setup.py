@@ -40,7 +40,8 @@ def is_local_url(url: str) -> bool:
 
 
 def normalize_url(url: str | None) -> str:
-    url = (url or os.environ.get("MYCELIUM_URL") or DEFAULT_URL).rstrip("/")
+    from . import clientconf
+    url = (url or clientconf.url()).rstrip("/")
     return url[:-4] if url.endswith("/mcp") else url
 
 
@@ -388,11 +389,50 @@ def install_launcher(dry_run: bool, out) -> Path:
     return path
 
 
+def resolve_login(url: str | None, key: str | None, prompt: bool, out=print) -> tuple[str, str | None]:
+    """URL and key for this machine: arguments, then environment, then ~/.mycelium/client.json, then (on a terminal)
+    an interactive prompt for the key of a remote server."""
+    import getpass
+    import sys
+    from . import clientconf
+    url = normalize_url(url)
+    key = key or clientconf.key()
+    if not key and not is_local_url(url) and prompt and sys.stdin.isatty():
+        key = getpass.getpass(f"account key for {url} (input hidden): ").strip() or None
+    return url, key
+
+
+def write_session_env(url: str, key: str | None, dry_run: bool, out=print) -> None:
+    """Put MYCELIUM_URL/KEY into Claude Code's user settings `env`, so every session (hooks, the plugin's MCP server,
+    the bridge's connector) gets them however Claude Code was started. Default-local URL and no key: nothing to write."""
+    spath = claude_settings_path()
+    try:
+        settings = json.loads(spath.read_text()) if spath.exists() and spath.read_text().strip() else {}
+    except ValueError as e:
+        raise SetupError(f"{spath} is not valid JSON ({e}); fix it first") from e
+    env = dict(settings.get("env") or {})
+    want = {"MYCELIUM_URL": url} if url != DEFAULT_URL else {}
+    if key:
+        want["MYCELIUM_KEY"] = key
+    if all(env.get(k) == v for k, v in want.items()):
+        return
+    env.update(want)
+    settings["env"] = env
+    _write(spath, json.dumps(settings, indent=2, ensure_ascii=False) + "\n", dry_run, lambda m: out(m.replace(key, "mka_…") if key else m))
+    if not dry_run:
+        os.chmod(spath, 0o600)
+
+
 def setup_claude_bridge_global(url: str | None, dry_run: bool, connector: str | None = None, install: bool = True,
-                               out=print) -> int:
+                               out=print, key: str | None = None, prompt: bool = True) -> int:
     """User-level setup: installs the connector and the bridge, writes ~/.claude/mcpl-bridge/config.json (no mailbox
     name: it comes from the session, see claude-mycelium), ~/.claude/CLAUDE.md, allow rules and the launcher."""
-    url = normalize_url(url)
+    from . import clientconf
+    url, key = resolve_login(url, key, prompt and not dry_run, out)
+    if not dry_run and (url != DEFAULT_URL or key):
+        out(f"saved server and key for this machine: {clientconf.save(url, key)} (mode 600)")
+    write_session_env(url, key, dry_run, out)
+    pinned = None   # never baked into the bridge config: sessions get URL/KEY from settings env or the shell
     claude_dir = claude_settings_path().parent
     if install and not dry_run:
         argv = find_connector(connector) if connector else install_connector(out)
@@ -409,6 +449,12 @@ def setup_claude_bridge_global(url: str | None, dry_run: bool, connector: str | 
     env = cfg["servers"]["mycelium"]["transport"]["env"]
     env.pop("MYCELIUM_AGENT_NAME", None)
     env.pop("MYCELIUM_CURSOR_FILE", None)
+    if pinned:
+        env["MYCELIUM_URL"] = pinned
+    else:
+        env.pop("MYCELIUM_URL", None)
+    if not env:
+        cfg["servers"]["mycelium"]["transport"].pop("env", None)
     _write(bpath, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", dry_run, out)
     md = claude_dir / "CLAUDE.md"
     _write(md, merge_claude_md(md.read_text() if md.exists() else ""), dry_run, out)
@@ -419,8 +465,8 @@ def setup_claude_bridge_global(url: str | None, dry_run: bool, connector: str | 
         raise SetupError(f"{spath} is not valid JSON ({e}); fix it first") from e
     _write(spath, json.dumps(merge_allow(settings, BRIDGE_ALLOW), indent=2, ensure_ascii=False) + "\n", dry_run, out)
     launcher = install_launcher(dry_run, out)
-    if not is_local_url(url) and not os.environ.get("MYCELIUM_KEY"):
-        out("note: MYCELIUM_KEY is not set in this shell; export it before starting `claude` (the bridge passes it on)")
+    if not key and not is_local_url(url):
+        out(f"note: no account key for {url}; run `mycelium login` (or export MYCELIUM_KEY)")
     out(f"done. Start a session with `{launcher.name} <name>` (mailbox <account>/<name>; without a name: "
         "<project>-claude). Plain `claude` sessions keep the socket/hooks path.")
     if dry_run:

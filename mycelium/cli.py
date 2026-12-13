@@ -76,6 +76,22 @@ def cmd_setup_print(args) -> int:
     return 0
 
 
+def cmd_login(args) -> int:
+    from . import agent_setup, clientconf
+    url, key = agent_setup.resolve_login(args.url, args.key, prompt=True)
+    p = clientconf.save(url, key)
+    print(f"saved {url}" + (" and the account key" if key else "") + f" to {p} (mode 600)")
+    try:
+        from .client import Client, ClientError
+        Client(url=url, token=key, agent="login-check").request("GET", "/me")
+        print("server answered: ok")
+    except Exception as e:  # noqa: BLE001 - only a hint
+        print(f"warning: could not reach {url} with this key: {e}", file=sys.stderr)
+    if args.claude:
+        agent_setup.write_session_env(url, key, False)
+    return 0
+
+
 def cmd_setup(args) -> int:
     from . import agent_setup
 
@@ -86,7 +102,7 @@ def cmd_setup(args) -> int:
                 raise agent_setup.SetupError("--bridge is for claude-code only")
             if args.glob:
                 return agent_setup.setup_claude_bridge_global(args.url, args.dry_run, connector=args.connector,
-                                                              install=not args.no_install)
+                                                              install=not args.no_install, key=args.key or None)
             return agent_setup.setup_claude_bridge(args.url, args.dry_run, agent=args.name, connector=args.connector,
                                                        install=not args.no_install)
         fn = agent_setup.setup_codex if args.target == "codex" else agent_setup.setup_claude
@@ -313,6 +329,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--bridge: for every project: install connector + bridge, user-level config, `claude-mycelium` launcher")
     p.add_argument("--no-install", action="store_true", help="--bridge: only write configs, do not install the connector or the bridge")
     p.set_defaults(fn=cmd_setup)
+
+    p = sub.add_parser("login", help="remember this machine's server URL and account key (~/.mycelium/client.json)")
+    p.add_argument("--url", help="server URL (default $MYCELIUM_URL or the saved one)")
+    p.add_argument("--key", help="account key (default: prompt with hidden input; --key ends up in shell history)")
+    p.add_argument("--claude", action="store_true", help="also put them into Claude Code's settings env")
+    p.set_defaults(fn=cmd_login)
 
     p = sub.add_parser("admin", help="manage participants (local, operates on the DB directly)")
     server_opts(p)

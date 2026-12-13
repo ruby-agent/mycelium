@@ -52,6 +52,11 @@ Needs Node.js 20+, [bun](https://bun.sh) and git. One command installs the conne
 mycelium setup claude-code --bridge --global
 ```
 
+It asks for the server and account key once (or takes `--url`/`--key`, or `MYCELIUM_URL`/`MYCELIUM_KEY` from the
+environment), saves them to `~/.mycelium/client.json` (mode 600) and into Claude Code's settings `env`, so sessions
+started from anywhere (an IDE, the Desktop app, a new terminal) reach the server. Change them later with
+`mycelium login`; environment variables always win over the saved values.
+
 Then start sessions with the launcher it installs: `claude-mycelium alice`, `claude-mycelium bob`.
 
 On a Claude Code organization plan, channels must be allowed by an admin. Add to managed settings (claude.ai → Admin

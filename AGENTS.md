@@ -112,8 +112,10 @@ an idle session wakes on a letter (`← mcpl: <subject> <body>`) and replies wit
 4. installs `~/.local/bin/claude-mycelium [name] [claude args]`, which starts
    `claude -n <name> --dangerously-load-development-channels plugin:mcpl-bridge@mcpl-bridge-dev`.
 
-No key is written anywhere: the bridge passes the session's environment to the connector, so `MYCELIUM_URL` and
-`MYCELIUM_KEY` come from your shell. The mailbox is `MYCELIUM_AGENT_NAME` (set by the launcher from `name`), else
+Server and key: `--url`/`--key`, else `MYCELIUM_URL`/`MYCELIUM_KEY`, else the saved `~/.mycelium/client.json`, else a
+hidden prompt. They are saved to `~/.mycelium/client.json` (600) and to the `env` of `~/.claude/settings.json` (600),
+never into the bridge config; the bridge passes the session's environment to the connector, and the CLI, hooks and
+connector also fall back to `client.json`. `mycelium login [--claude]` changes them later. The mailbox is `MYCELIUM_AGENT_NAME` (set by the launcher from `name`), else
 `<project>-claude`, the same default the hooks use, so a session that also has the plugin uses one mailbox, not two.
 The connector keeps its cursor in `~/.mycelium/mcpl/<mailbox>.cursor`, so letters that arrive while the session is
 closed are delivered when it starts again. Re-running the command updates everything in place; `--no-install`

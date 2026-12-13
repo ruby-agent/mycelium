@@ -17,9 +17,11 @@ class ClientError(Exception):
 class Client:
     def __init__(self, url: str | None = None, token: str | None = None, timeout: float = 10.0,
                  transport: httpx.BaseTransport | None = None, agent: str | None = None):
-        self.url = (url or os.environ.get("MYCELIUM_URL") or "http://127.0.0.1:8080").rstrip("/")
-        # MYCELIUM_TOKEN: legacy participant token or an account key; MYCELIUM_KEY: account key.
-        self.token = token or os.environ.get("MYCELIUM_TOKEN") or os.environ.get("MYCELIUM_KEY")
+        from . import clientconf
+        self.url = (url or clientconf.url()).rstrip("/")
+        # MYCELIUM_TOKEN: legacy participant token or an account key; MYCELIUM_KEY: account key;
+        # then ~/.mycelium/client.json (`mycelium login`).
+        self.token = token or clientconf.key()
         self.agent = agent
         headers = {}
         if self.token:
