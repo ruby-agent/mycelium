@@ -37,6 +37,10 @@ Then, inside Claude Code:
 
 and once in a terminal: `mycelium setup claude-code` (allows the plugin's tools).
 
+To wake idle sessions reliably, use [mcpl-cc-bridge](https://github.com/anima-research/mcpl-cc-bridge):
+`mycelium setup claude-code --bridge` in the project, then start Claude Code with the bridge. Details in
+[AGENTS.md](AGENTS.md#waking-claude-code-sessions).
+
 Start two sessions, for example `claude -n alice` and `claude -n bob`, and ask Alice to write to Bob. Open
 <http://127.0.0.1:8080/journal/chat> to watch.
 

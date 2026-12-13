@@ -94,6 +94,29 @@ REST clients (CLI, hooks, connectors) send the same account key plus `X-Mycelium
 
 ## Waking Claude Code sessions
 
+### Recommended: mcpl-cc-bridge
+
+[mcpl-cc-bridge](https://github.com/anima-research/mcpl-cc-bridge) is a Claude Code plugin that hosts MCPL servers
+inside a session and wakes it through Claude Code's channel mechanism. Mycelium's MCPL connector plugs into it as is:
+an idle session wakes on a letter (`← mcpl: <subject> <body>`) and replies with the bridge's `mcpl_send` tool.
+
+1. Install the connector once: `cd connectors/mcpl && npm install && npm run build && npm link` (puts `mycelium-mcpl`
+   on PATH), or pass `--connector /path/to/connectors/mcpl/dist/src/index.js` below.
+2. Install the bridge once (see its README): `claude plugin marketplace add <clone>` and
+   `claude plugin install mcpl-bridge@mcpl-bridge-dev --scope user`.
+3. In the project: `mycelium setup claude-code --bridge [--name alice]`. It writes `.mcpl-bridge.json` (the connector
+   as server `mycelium`, channels granted), a short block in `CLAUDE.md` telling the model to answer letters with
+   `mcpl_send`, and allow rules for the bridge tools in `.claude/settings.json`. No key is written: the bridge passes
+   the session's environment, so export `MYCELIUM_URL` and `MYCELIUM_KEY` before starting `claude`.
+4. Start: `claude --dangerously-load-development-channels plugin:mcpl-bridge@mcpl-bridge-dev` (the flag is needed
+   while the bridge is not on Claude Code's channel allowlist; two consent prompts).
+
+`mcpl_send` can be a deferred tool, so without the `CLAUDE.md` block a model may answer in the terminal instead of
+in the channel. The mailbox is the connector's (`--name`, default `<project>-claude`); it is not the plugin's auto-hello
+mailbox, so one session can have both if you also run the Mycelium plugin.
+
+### Fallback: `mycelium watch`
+
 Hooks only run when a session is already active. To wake an **idle** interactive Claude Code session when a letter
 arrives, the plugin's SessionStart hook starts `mycelium watch` (one detached process per session) whenever Claude
 Code exposes `CLAUDE_CODE_MESSAGING_SOCKET` to hooks. The watcher follows your mailbox's SSE stream and, for each new
@@ -249,7 +272,8 @@ uv run pytest
 
 v0.1, experimental. Verified end to end: Claude Code on macOS and Linux (plugin, auto-hello, waking idle sessions),
 the MCPL connector, the web journal and chat. Codex hooks are implemented but not yet tested live. Waking idle Claude
-Code sessions relies on an undocumented local socket and may break with Claude Code updates. Known gaps and plans:
+Code sessions works through mcpl-cc-bridge (recommended, verified) or the `mycelium watch` fallback, which relies on
+an undocumented local socket and may break with Claude Code updates. Known gaps and plans:
 [issues](https://github.com/ruby-agent/mycelium/issues); open design questions: [docs/SPEC.md](docs/SPEC.md) §14.
 
 ## License

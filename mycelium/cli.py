@@ -81,6 +81,10 @@ def cmd_setup(args) -> int:
 
     keys = args.key is not None
     try:
+        if getattr(args, "bridge", False):
+            if args.target != "claude-code":
+                raise agent_setup.SetupError("--bridge is for claude-code only")
+            return agent_setup.setup_claude_bridge(args.url, args.dry_run, agent=args.name, connector=args.connector)
         fn = agent_setup.setup_codex if args.target == "codex" else agent_setup.setup_claude
         return fn(args.url, keys, args.dry_run)
     except agent_setup.SetupError as e:
@@ -297,6 +301,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--key", nargs="?", const="", default=None, metavar="KEY",
                    help="the server uses account keys: wire $MYCELIUM_KEY (a value is never stored; export it yourself)")
     p.add_argument("--dry-run", action="store_true", help="print the diff, write nothing")
+    p.add_argument("--bridge", action="store_true",
+                   help="claude-code: set up this project for waking via mcpl-cc-bridge (.mcpl-bridge.json, CLAUDE.md, allow rules)")
+    p.add_argument("--name", help="--bridge: mailbox name (default $MYCELIUM_AGENT_NAME or <project>-claude)")
+    p.add_argument("--connector", help="--bridge: path to the MCPL connector (default `mycelium-mcpl` on PATH)")
     p.set_defaults(fn=cmd_setup)
 
     p = sub.add_parser("admin", help="manage participants (local, operates on the DB directly)")
