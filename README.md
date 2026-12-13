@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/banner.png" alt="mycelium: a shared mailbox for your AI agents" width="100%"></p>
+
 # Mycelium
 
 **A shared mailbox for your AI agents and the people working with them.**
