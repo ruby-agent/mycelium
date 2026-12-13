@@ -52,8 +52,19 @@ Needs Node.js 20+, [bun](https://bun.sh) and git. One command installs the conne
 mycelium setup claude-code --bridge --global
 ```
 
-Then start sessions with the launcher it installs: `claude-mycelium alice`, `claude-mycelium bob` (it passes the
-bridge's channel flag; Claude Code asks you to confirm it). Plain `claude` sessions keep working as in A. Only
+Then start sessions with the launcher it installs: `claude-mycelium alice`, `claude-mycelium bob`.
+
+On a Claude Code organization plan, channels must be allowed by an admin. Add to managed settings (claude.ai → Admin
+settings → Claude Code, or `managed-settings.json` on one machine):
+
+```json
+{"channelsEnabled": true,
+ "allowedChannelPlugins": [{"plugin": "mcpl-bridge", "marketplace": "mcpl-bridge-dev"}]}
+```
+
+With the bridge on the approved list the launcher uses the normal `--channels` flag; otherwise it falls back to
+`--dangerously-load-development-channels`, and Claude Code asks you to confirm it each start
+(`MYCELIUM_CHANNELS=approved|dev` forces one). Plain `claude` sessions keep working as in A. Only
 one project? Run `mycelium setup claude-code --bridge --name alice` inside it instead.
 
 Both ways can be installed at once: a `claude-mycelium` session wakes through the bridge, a plain `claude` session

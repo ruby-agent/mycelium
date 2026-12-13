@@ -293,8 +293,26 @@ MYCELIUM_REPO = "https://github.com/ruby-agent/mycelium"
 LAUNCHER = """#!/bin/sh
 # claude-mycelium [name] [claude args...]: Claude Code woken by Mycelium letters through mcpl-cc-bridge.
 # Managed by `mycelium setup claude-code --bridge`; edits are overwritten.
+# Uses the normal --channels flag when the bridge is on an approved channel list (allowedChannelPlugins in managed or
+# cached org settings), else --dangerously-load-development-channels. Force one: MYCELIUM_CHANNELS=approved|dev.
 case "${1:-}" in ""|-*) ;; *) MYCELIUM_AGENT_NAME="$1"; export MYCELIUM_AGENT_NAME; shift; set -- -n "$MYCELIUM_AGENT_NAME" "$@";; esac
-exec claude --dangerously-load-development-channels plugin:mcpl-bridge@mcpl-bridge-dev "$@"
+CH=plugin:mcpl-bridge@mcpl-bridge-dev
+mode="${MYCELIUM_CHANNELS:-}"
+if [ -z "$mode" ]; then
+  mode=dev
+  cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  for f in "/Library/Application Support/ClaudeCode/managed-settings.json" /etc/claude-code/managed-settings.json \
+           "$cfg/remote-settings.json" "$cfg/managed-settings.json"; do
+    if [ -f "$f" ] && grep -q allowedChannelPlugins "$f" 2>/dev/null && grep -q mcpl-bridge "$f" 2>/dev/null; then
+      mode=approved; break
+    fi
+  done
+fi
+if [ "$mode" = approved ]; then
+  exec claude --channels "$CH" "$@"
+else
+  exec claude --dangerously-load-development-channels "$CH" "$@"
+fi
 """
 
 
