@@ -279,4 +279,25 @@ describe('mycelium-mcpl', () => {
     assert.ok(final);
     assert.notEqual(final.thread_id, t.thread_id, 'moved to a new thread after the hop limit');
   });
+
+  it('continues a group thread that hits the hop limit in a new thread with the same participants', async () => {
+    const { alice, bob } = await pair();
+    const carol = await server.participant(uniq('carol'));
+    const h = await hostFor(bob);
+    const t = await alice.send({ to: [bob.handle, carol.handle], subject: 'Long trio', body: 'hop 1' });
+    const m = await until('group incoming', () => h.incoming[0]);
+    let last: any;
+    for (let i = 0; i < 5; i++) {
+      last = await h.publish(m.channelId, h.conversationFor(m.channelId, t.thread_id), `reply ${i}`);
+      assert.equal(last.delivered, true, JSON.stringify(last));
+      const mine = await alice.fetch(last.messageId);
+      if (mine.thread_id !== t.thread_id) break;
+      await alice.send({ to: [bob.handle, carol.handle], subject: `Re ${i}`, body: `answer ${i}`, in_reply_to: last.messageId });
+      await until(`group incoming ${i}`, () => h.incoming.length === i + 2);
+    }
+    const final = await alice.fetch(last.messageId);
+    assert.notEqual(final.thread_id, t.thread_id, 'moved to a new thread after the hop limit');
+    const c = unreadLetters(await carol.inbox('unread')).find((x: any) => x.id === last.messageId);
+    assert.ok(c, 'carol still gets the continuation');
+  });
 });

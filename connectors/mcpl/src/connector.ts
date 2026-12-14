@@ -594,7 +594,18 @@ export class MyceliumConnector {
         const g = this.groups.get(channelId);
         const target = g && await this.threadTarget(g.threadId);
         if (!target) return fail(`no thread for group channel ${channelId}`);
-        return { delivered: true, messageId: await this.replyIn(target, text) };
+        try {
+          return { delivered: true, messageId: await this.replyIn(target, text) };
+        } catch (e) {
+          if (!/hop_limit/.test((e as Error).message)) throw e;
+          // The thread hit the hop limit: carry on in a fresh thread with the same participants.
+          this.closedThreads.add(target.threadId);
+          const to = [...new Set([target.from, ...target.to])].filter((h) => h !== this.me && h !== '');
+          log(`group thread ${target.threadId} hit the hop limit; continuing in a new thread with ${to.join(', ')}`);
+          const sent = await this.client.request('POST', '/letters', { to, subject: subjectOf(text), body: text });
+          this.noteSent(sent, to);
+          return { delivered: true, messageId: sent.id };
+        }
       }
       if (channelId === CH_ASKS) {
         const target = this.openAsks.at(-1);
