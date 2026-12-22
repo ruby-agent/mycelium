@@ -7,6 +7,7 @@ import getpass
 import hashlib
 import hmac
 import json
+import logging
 import math
 import re
 import secrets
@@ -31,6 +32,13 @@ ASK_SOON_SECONDS = 600
 ACCOUNT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 SYSTEM_HANDLE = "mycelium"
 SCOPES = {"mail", "journal", "admin"}
+
+log = logging.getLogger("mycelium.auth")
+
+
+def credential_fingerprint(token: str | None) -> str | None:
+    """First 8 hex of sha256(token): safe to log and to key rate buckets on. Never the token itself."""
+    return hashlib.sha256(token.encode()).hexdigest()[:8] if token else None
 
 
 class MyceliumError(Exception):
@@ -158,28 +166,61 @@ class Service:
         return c.execute("SELECT handle FROM participants WHERE id=?", (pid,)).fetchone()["handle"]
 
     # ---------------------------------------------------------------- auth
-    def _check_auth_rate(self, ip: str | None) -> None:
-        if ip is None:
+    def _auth_bucket(self, ip: str | None, token: str | None) -> str | None:
+        """Rate-limit bucket for auth failures, per `limits.auth_rate_key`; None = not limited."""
+        limits = self.config.limits
+        if limits.auth_failures_per_minute <= 0:
+            return None
+        fp = credential_fingerprint(token)
+        if limits.auth_rate_key == "credential" and fp:
+            return f"cred:{fp}"
+        if limits.auth_rate_key == "ip+credential" and fp and ip is not None:
+            return f"{ip}|{fp}"
+        return ip
+
+    def _check_auth_rate(self, ip: str | None, token: str | None = None) -> None:
+        key = self._auth_bucket(ip, token)
+        if key is None:
             return
-        dq = self._auth_failures[ip]
+        dq = self._auth_failures.get(key)
+        if not dq:
+            return
         cutoff = time.monotonic() - 60
         while dq and dq[0] < cutoff:
             dq.popleft()
-        if len(dq) >= self.config.limits.auth_failures_per_minute:
+        if not dq:
+            del self._auth_failures[key]
+        elif len(dq) >= self.config.limits.auth_failures_per_minute:
             raise MyceliumError("rate_limited", "too many failed authentication attempts", 429)
 
+    def note_auth_failure(self, ip: str | None, token: str | None = None, where: str = "",
+                          agent: str | None = None) -> None:
+        """Log a failed authentication (never the token) and count it in its rate-limit bucket."""
+        fields = (f"where={where or '-'} ip={ip or '-'} agent={agent or '-'}"
+                  f" credential={credential_fingerprint(token) or 'none'}")
+        log.warning("auth failure: %s", fields)
+        key = self._auth_bucket(ip, token)
+        if key is None:
+            return
+        dq = self._auth_failures[key]
+        dq.append(time.monotonic())
+        if len(dq) == self.config.limits.auth_failures_per_minute:
+            log.warning("auth rate_limited: %s (%d failures in 60 s)", fields, len(dq))
+
     def authenticate(self, token: str | None, ip: str | None = None, scope: str | None = None,
-                     agent: str | None = None) -> Principal:
-        """Legacy per-participant token, or (with `agent`) an account key / open mode + agent name."""
-        self._check_auth_rate(ip)
+                     agent: str | None = None, where: str = "", count_failure: bool = True) -> Principal:
+        """Legacy per-participant token, or (with `agent`) an account key / open mode + agent name.
+
+        `count_failure=False`: the caller has another way to accept the credential and reports failure itself."""
+        self._check_auth_rate(ip, token)
         p = self._lookup_token(token)
         if p is None and agent:
             acct = self.account_for_credentials(token)
             if acct:
                 p = self.mailbox(acct, agent)
         if p is None:
-            if ip is not None:
-                self._auth_failures[ip].append(time.monotonic())
+            if count_failure:
+                self.note_auth_failure(ip, token, where, agent)
             raise MyceliumError("unauthorized", "missing or invalid token", 401)
         if scope and scope not in p.scopes and "admin" not in p.scopes:
             raise MyceliumError("forbidden", f"token lacks scope '{scope}'", 403)
@@ -324,16 +365,12 @@ class Service:
 
     def identify(self, token: str | None, ip: str | None = None) -> Principal | str | None:
         """Who is this bearer? A legacy Principal, an account name (str), or None. Does not count failures."""
-        self._check_auth_rate(ip)
+        self._check_auth_rate(ip, token)
         p = self._lookup_token(token)
         if p is not None:
             self._touch(p.participant_id)
             return p
         return self.account_for_credentials(token)
-
-    def note_auth_failure(self, ip: str | None) -> None:
-        if ip is not None:
-            self._auth_failures[ip].append(time.monotonic())
 
     def _touch(self, pid: str) -> None:
         """Record last_seen_at, at most once a minute per participant."""
@@ -374,19 +411,18 @@ class Service:
         return bool(self.config.open_join or self.config.join_token)
 
     def join(self, secret: str | None, name: str | None, ip: str | None = None,
-             kind: str = "agent") -> tuple[Principal, str]:
+             kind: str = "agent", where: str = "join") -> tuple[Principal, str]:
         """Auto-registration (spec §10.1). `secret` is the server join secret (ignored in open mode).
 
         Returns (principal, personal_token). The raw token is only known now; the server keeps its hash.
         Re-joining a name that registered but never used its personal token ("pending") rotates the token
         instead of failing, so an agent that lost its first tool result can recover.
         """
-        self._check_auth_rate(ip)
+        self._check_auth_rate(ip, secret)
         ok = self.config.open_join or bool(
             self.config.join_token and secret and hmac.compare_digest(secret.encode(), self.config.join_token.encode()))
         if not ok:
-            if ip is not None:
-                self._auth_failures[ip].append(time.monotonic())
+            self.note_auth_failure(ip, secret, where, name)
             raise MyceliumError("unauthorized", "missing or invalid token" if self.join_enabled()
                                 else "self-registration is not enabled on this server", 401)
         handle = (name or "").strip().lower()

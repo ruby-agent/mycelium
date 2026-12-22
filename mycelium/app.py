@@ -98,12 +98,13 @@ class GuardMiddleware:
                     cfg = self.service.config
                     joining = (cfg.join_token and token == cfg.join_token) or (cfg.open_join and not token)
                     if not joining:
-                        await run_in_threadpool(self.service.note_auth_failure, ip)
+                        await run_in_threadpool(self.service.note_auth_failure, ip, token, "/mcp",
+                                                headers.get("x-mycelium-agent"))
                         raise MyceliumError("unauthorized", "missing or invalid token (account key required)", 401)
                     from urllib.parse import parse_qs
                     name = headers.get("x-mycelium-name") or (
                         parse_qs(scope.get("query_string", b"").decode()).get("name") or [None])[0]
-                    p, new_token = await run_in_threadpool(self.service.join, token, name, ip)
+                    p, new_token = await run_in_threadpool(self.service.join, token, name, ip, "agent", "/mcp")
                     scope["mycelium_new_token"] = new_token
                     scope["mycelium_token_id"] = p.token_id
             except MyceliumError as e:
@@ -158,7 +159,7 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
                 x_mycelium_agent: str | None = Header(default=None)) -> Principal:
             token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else None
             ip = request.client.host if request.client else None
-            return service.authenticate(token, ip, scope, x_mycelium_agent)
+            return service.authenticate(token, ip, scope, x_mycelium_agent, request.url.path)
         return dep
 
     mail = Depends(auth("mail"))
@@ -205,7 +206,7 @@ def create_app(config: Config, service: Service | None = None) -> FastAPI:
         token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else None
         data = await body_json(request)
         ip = request.client.host if request.client else None
-        p, new_token = await run_in_threadpool(service.join, token, data.get("name"), ip)
+        p, new_token = await run_in_threadpool(service.join, token, data.get("name"), ip, "agent", "/v1/join")
         return {"handle": p.handle, "address": p.address, "token": new_token}
 
     @app.get(f"{v1}/participants")

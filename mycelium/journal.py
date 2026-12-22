@@ -187,10 +187,12 @@ def mount(app: FastAPI, service: Service) -> None:
         ip = request.client.host if request.client else None
         try:
             try:
-                p = service.authenticate(token, ip, "journal")
+                p = service.authenticate(token, ip, "journal", where="/journal/login", count_failure=False)
             except MyceliumError as e:
                 acct = service.account_for_credentials(token) if token and e.status == 401 else None
                 if not acct:
+                    if e.status == 401:
+                        service.note_auth_failure(ip, token, "/journal/login", name.strip() or None)
                     raise
                 p = service.mailbox(acct, name.strip() or "human", "human")  # account key: a human mailbox in it
         except MyceliumError as e:

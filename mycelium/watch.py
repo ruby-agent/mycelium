@@ -22,12 +22,14 @@ from typing import Any, Callable, Iterator
 
 import httpx
 
-from .client import Client
+from .client import Client, ClientError
 
 TESTED_PEER_PROTOCOL = 1
 MAX_SUBJECT = 120
 MAX_DELIVERED = 1000
 PROBE_TIMEOUT_S = 2.0
+AUTH_REJECTED = ("mycelium: the server rejected the account key (401); check MYCELIUM_KEY / mycelium login. "
+                 "Not retrying.")
 
 
 def watch_dir() -> Path:
@@ -121,7 +123,7 @@ def sse_events(client: Client, cursor: int | None) -> Iterator[tuple[int, str, d
     params = {"cursor": cursor} if cursor is not None else {}
     with client._http.stream("GET", "/v1/stream", params=params, timeout=httpx.Timeout(10, read=60)) as r:
         if r.status_code >= 400:
-            raise RuntimeError(f"stream http {r.status_code}")
+            raise ClientError("http_error", f"stream http {r.status_code}", r.status_code)
         seq, typ, data = 0, "", []
         for line in r.iter_lines():
             if line == "":
@@ -181,6 +183,7 @@ class Watcher:
         self._lock_fd: int | None = None
         self._q: queue.Queue = queue.Queue()
         self._stop = threading.Event()
+        self.fatal: str | None = None
 
     # -- logging / lifecycle ----------------------------------------------------------------
     def log(self, msg: str) -> None:
@@ -241,6 +244,8 @@ class Watcher:
         return True
 
     def should_exit(self) -> str | None:
+        if self.fatal:
+            return self.fatal
         if self._stop.is_set():
             return "stopped"
         if not os.path.exists(self.socket_path):
@@ -263,10 +268,27 @@ class Watcher:
                             return
                 finally:
                     client.close()
-            except Exception as e:  # noqa: BLE001 - reconnect on anything
+            except ClientError as e:
+                if e.status == 401:  # a wrong key stays wrong: retrying only feeds the server's auth rate limit
+                    self.auth_rejected()
+                    return
+                self.log(f"stream error: {type(e).__name__}: {e}")
+            except Exception as e:  # noqa: BLE001 - reconnect on anything else
                 self.log(f"stream error: {type(e).__name__}: {e}")
             self._stop.wait(backoff)
             backoff = min(backoff * 2, 30.0)
+
+    def auth_rejected(self) -> None:
+        """Stop for good and say so once: log, stderr and one notice to the session."""
+        self.log(AUTH_REJECTED)
+        print(AUTH_REJECTED, file=sys.stderr)
+        notice = {"type": "user", "message": {"role": "user", "content": f"[{AUTH_REJECTED}]"},
+                  "priority": "next", "from": "mycelium:watch", "msg_id": "mycelium-auth-rejected"}
+        try:
+            send_to_socket(self.socket_path, [notice], self.token)
+        except OSError as e:
+            self.log(f"auth notice failed: {e}")
+        self.fatal = "server rejected the account key (401)"
 
     def handle_event(self, seq: int, typ: str, data: dict) -> bool:
         """Process one stream event; False means delivery failed and it must be retried."""
