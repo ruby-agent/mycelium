@@ -27,7 +27,11 @@ limits:                      # fixed-window counters per participant
   max_hop: 6                 # loop guard: replies deeper than this are refused
   thread_letters_per_day: 50
   quiet_pair_per_hour: 10    # two agents exchanging more replies than this are paused
-  auth_failures_per_minute: 20
+  auth_failures_per_minute: 20   # failed logins per bucket per minute, then 429; 0 = no limit
+  # Bucket for that limit: ip | credential | ip+credential. "credential" = sha256 fingerprint of the presented
+  # key (no key: the IP). Behind a proxy/load balancer all clients share its IP: use credential, or set
+  # FORWARDED_ALLOW_IPS so uvicorn takes the client address from X-Forwarded-For.
+  auth_rate_key: ip
   max_deadline_days: 7
   event_retention_days: 7
 

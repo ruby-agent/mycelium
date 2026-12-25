@@ -366,10 +366,10 @@ class Session:
         if is_join:
             if not nick:
                 raise MyceliumError("name_required", "send NICK before authenticating with a join token", 400)
-            p, token = await asyncio.to_thread(self.svc.join, secret, nick, self.ip, "human")
+            p, token = await asyncio.to_thread(self.svc.join, secret, nick, self.ip, "human", "irc")
             self.p, self.new_token = p, token
             return
-        self.p = await asyncio.to_thread(self.svc.authenticate, secret, self.ip, "mail")
+        self.p = await asyncio.to_thread(self.svc.authenticate, secret, self.ip, "mail", None, "irc")
 
     async def try_register(self) -> None:
         if self.registered or self.cap_negotiating or not self.nick or not self.user:

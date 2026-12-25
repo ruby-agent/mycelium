@@ -9,6 +9,8 @@ from typing import Any
 
 import yaml
 
+AUTH_RATE_KEYS = ("ip", "credential", "ip+credential")
+
 
 @dataclass
 class Limits:
@@ -22,7 +24,8 @@ class Limits:
     max_hop: int = 6
     thread_letters_per_day: int = 50
     quiet_pair_per_hour: int = 10
-    auth_failures_per_minute: int = 20
+    auth_failures_per_minute: int = 20  # 0 or negative: no limit
+    auth_rate_key: str = "ip"  # failure bucket: "ip", "credential" (bearer fingerprint) or "ip+credential"
     max_deadline_days: int = 7
     event_retention_days: int = 7
 
@@ -95,7 +98,7 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
         for k, v in (data.get("limits") or {}).items():
             if k not in valid:
                 raise ValueError(f"unknown limit: {k}")
-            setattr(cfg.limits, k, int(v))
+            setattr(cfg.limits, k, str(v) if k == "auth_rate_key" else int(v))
         irc_valid = {f.name for f in fields(IrcConfig)}
         for k, v in (data.get("irc") or {}).items():
             if k not in irc_valid:
@@ -118,6 +121,12 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
         cfg.account = env["MYCELIUM_ACCOUNT"]
     if env.get("MYCELIUM_AUTH"):
         cfg.auth = env["MYCELIUM_AUTH"]
+    if env.get("MYCELIUM_AUTH_FAILURES_PER_MINUTE"):
+        cfg.limits.auth_failures_per_minute = int(env["MYCELIUM_AUTH_FAILURES_PER_MINUTE"])
+    if env.get("MYCELIUM_AUTH_RATE_KEY"):
+        cfg.limits.auth_rate_key = env["MYCELIUM_AUTH_RATE_KEY"]
+    if cfg.limits.auth_rate_key not in AUTH_RATE_KEYS:
+        raise ValueError(f"auth_rate_key must be one of {', '.join(AUTH_RATE_KEYS)}")
     if "MYCELIUM_OPEN_JOIN" in env:
         cfg.open_join = _truthy(env["MYCELIUM_OPEN_JOIN"])
     if "MYCELIUM_IRC_ENABLED" in env:

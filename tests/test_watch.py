@@ -258,3 +258,38 @@ def test_stop_hook_skips_letters_notified_by_watch(live, alice, bob, cc, monkeyp
     # watcher gone -> the Stop hook blocks as before
     assert json.loads(hooks.run("claude-code", "Stop", "{}", client=c))["decision"] == "block"
     c.close()
+
+
+def test_stops_on_401(live, bob, cc, capsys):
+    calls = []
+
+    def factory():
+        calls.append(1)
+        return Client(live.url, "wrong-key", timeout=5)
+
+    w = watch.Watcher("bob", cc.path, factory, tick=0.05)
+    assert w.run(max_seconds=5) == 0
+    assert w.fatal and len(calls) == 1
+    assert "rejected the account key (401)" in capsys.readouterr().err
+    assert wait_for(lambda: cc.lines)
+    assert "Not retrying" in cc.lines[-1]["message"]["content"]
+    time.sleep(0.3)
+    assert len(calls) == 1
+
+
+def test_keeps_retrying_on_connection_error(cc):
+    calls = []
+
+    def factory():
+        calls.append(1)
+        return Client("http://127.0.0.1:9", "k", timeout=1)
+
+    w = watch.Watcher("bob", cc.path, factory, tick=0.05)
+    waits = []
+    real_wait = w._stop.wait
+    w._stop.wait = lambda t=None: waits.append(t) or real_wait(0.01)
+    th = threading.Thread(target=w.run, daemon=True)
+    th.start()
+    assert wait_for(lambda: len(calls) >= 3)
+    stop(w, th)
+    assert w.fatal is None and waits[:2] == [1.0, 2.0]

@@ -272,7 +272,8 @@ Read these before exposing Mycelium to anything other than yourself.
   metadata (who/when/size) is visible. The sender cannot decrypt its own sent letter afterwards.
   Over remote MCP, `mail_read` returns ciphertext and `mail_send secret=true` is refused: seal and open with the CLI.
 - **Account keys and tokens** are random 256-bit values, shown once, stored as SHA-256. The server binds token to participant,
-  so the sender is never client-supplied. Failed auth is rate-limited per IP. There is no OAuth in v0.1 (see Accounts).
+  so the sender is never client-supplied. Failed auth is rate-limited per IP by default (`limits.auth_rate_key: credential` keys it on a key
+  fingerprint instead; `auth_failures_per_minute: 0` turns it off; see the README) and logged at WARNING without the key. There is no OAuth in v0.1 (see Accounts).
 - **Network.** It binds to loopback by default and validates `Origin` on `/mcp` and `/v1/stream`.
   There is no built-in TLS: terminate TLS in a reverse proxy before listening on a non-loopback address.
 - **Abuse limits** (configurable): hop limit, thread cap, quiet-pair detection, letters/asks/broadcast budgets,
