@@ -155,3 +155,60 @@ def test_escaping(api, svc, alice):
     assert "<script>alert" not in t and "<img" not in t
     assert "&lt;script&gt;" in t
     assert "<b>" not in api.get("/journal/chat?c=%3Cb%3E&n=%3Cb%3E").text.split("<body>")[1].replace("<b>mycelium", "")
+
+
+def _group_rows(page: str) -> list[str]:
+    side = page.split('<nav id="side">', 1)[1].split("</nav>", 1)[0]
+    if "<h2>Groups</h2>" not in side:
+        return []
+    grp = side.split("<h2>Groups</h2>", 1)[1].split("<h2>", 1)[0]
+    return [a.split(">", 1)[0] for a in grp.split("<a ")[1:]]
+
+
+def test_groups_are_listed_by_participant_set(api, svc, alice, bob):
+    h = human(svc)
+    long = "Weekly sync about the deployment pipeline and the staging cluster"
+    ids = [send(api, alice, ["hanna", "bob"], long, f"thread {i}").json()["thread_id"] for i in range(3)]
+    send(api, bob, ["hanna", "alice"], "Latest topic", "newest thread")  # same set, other sender, other order
+    login(api, h)
+    page = api.get("/journal/chat").text
+    rows = _group_rows(page)
+    assert len(rows) == 1, rows  # one row per set, not one per thread
+    assert "alice, bob · Latest topic" in page
+    key = "g:alice,bob,hanna"
+    view = api.get("/journal/chat", params={"c": key}).text
+    assert view.count('class="thread"') == 4
+    order = [view.index(f"thread {i}") for i in range(3)] + [view.index("newest thread")]
+    assert order == sorted(order)  # threads in time order
+    assert "<b>alice, bob · Latest topic</b>" in view
+    # an old per-thread link still opens the set's conversation
+    old = api.get("/journal/chat", params={"c": f"g:{ids[0]}"}).text
+    assert "newest thread" in old and 'value="g:alice,bob,hanna"' in old
+    # posting goes to the newest thread of the set
+    assert post(api, key, "group reply").json()["ok"]
+    got = api.get("/v1/inbox", headers=alice.h).json()["items"][0]
+    assert got["subject"] == "Re: Latest topic" and got["thread_id"] != ids[0]
+
+
+def test_group_hop_limit_continues_in_one_new_thread(api, svc, alice, bob):
+    h = human(svc)
+    login(api, h)
+    root = send(api, alice, ["hanna", "bob"], "Long talk", "hop 0").json()
+    last, who = root, [bob, alice]
+    for i in range(6):  # hops 1..6, max_hop is 6
+        u = who[i % 2]
+        others = [x for x in ("alice", "bob", "hanna") if x != u.handle]
+        last = send(api, u, others, "Re: Long talk", f"hop {i + 1}", in_reply_to=last["id"]).json()
+        assert last["hop"] == i + 1, last
+    key = "g:alice,bob,hanna"
+    for n in range(3):
+        r = post(api, key, f"after limit {n}")
+        assert r.json()["ok"], r.json()
+    mine = [l for l in api.get("/v1/inbox", params={"state": "all", "limit": 50}, headers=bob.h).json()["items"]
+            if l["from"] == "hanna"]
+    threads = {l["thread_id"] for l in mine}
+    assert len(threads) == 1 and root["thread_id"] not in threads, mine
+    first = next(l for l in mine if l["id"] == l["thread_id"])
+    assert first["subject"] == "Long talk (cont.)" and first["in_reply_to"] is None
+    view = api.get("/journal/chat", params={"c": key}).text
+    assert len(_group_rows(view)) == 1 and view.count('class="thread"') == 2

@@ -1,5 +1,6 @@
 import { McplConnection, method } from '@animalabs/mcpl-core';
 import type { JsonRpcId } from '@animalabs/mcpl-core';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -80,6 +81,23 @@ export const GROUP_PREFIX = 'mycelium:group:';
 export const CH_ASKS = 'mycelium:asks';
 export const chanId = (name: string) => `mycelium:#${name}`;
 
+/** Group channel id for a participant set (every handle in the conversation, me included): the same set gives the
+ * same id on every host and after restarts, whichever thread the letters are in. */
+export function groupChannelId(members: Iterable<string>): string {
+  const sorted = [...new Set(members)].filter(Boolean).sort();
+  return GROUP_PREFIX + createHash('sha256').update(sorted.join('\n')).digest('hex').slice(0, 12);
+}
+
+/** Older connectors used one channel per group thread: `mycelium:group:<last 10 chars of the thread ULID>`. */
+const LEGACY_GROUP = /^mycelium:group:([0-9A-HJKMNP-TV-Z]{10})$/;
+
+export const CONT = ' (cont.)';
+/** Subject of a thread that continues one closed by the hop limit. */
+export function continuationSubject(subject: string): string {
+  const base = subject.replace(/^(re:\s*)+/i, '').trim() || 'message';
+  return base.endsWith(CONT) ? base : `${base.slice(0, 200 - CONT.length)}${CONT}`;
+}
+
 /** ASCII-safe slug for use inside a channel id. */
 export function slugify(name: string): string {
   const s = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
@@ -100,6 +118,14 @@ interface Pushed {
   channel: string | null; // mycelium channel name
   kind: string;
   at: number; // ms timestamp of the last activity in this thread
+}
+
+/** A group channel: one participant set, any number of threads (a new one each time a thread hits the hop limit). */
+interface Group {
+  members: string[];  // sorted, me included
+  label: string;
+  threads: Map<string, { subject: string; root: boolean }>; // thread id -> subject (the root's once seen)
+  current: string;    // newest thread that has not hit the hop limit
 }
 
 interface ReqMsg { id: JsonRpcId; method: string; params?: unknown; }
@@ -136,7 +162,8 @@ export class MyceliumConnector {
 
   private dmSlugs = new Map<string, string>();      // channel id -> participant handle (directory + unknown senders)
   private extraDm = new Set<string>();              // senders seen but not in the directory
-  private groups = new Map<string, { threadId: string; label: string }>(); // group channel id -> thread
+  private groups = new Map<string, Group>();          // group channel id (participant set) -> its threads
+  private threadGroup = new Map<string, string>();   // thread id -> group channel id
   private directory: string[] = [];
 
   constructor(private readonly opts: Options) {
@@ -387,8 +414,7 @@ export class MyceliumConnector {
     if (chanName) channelId = chanId(chanName);
     else if (letter.kind === 'ask') channelId = CH_ASKS;
     else if (others.length > 1) {
-      channelId = GROUP_PREFIX + letter.thread_id.slice(-10);
-      if (!this.groups.has(channelId)) this.groups.set(channelId, { threadId: letter.thread_id, label: `Group: ${others.join(', ')}` });
+      channelId = this.noteGroupThread([this.me, ...others], letter.thread_id, letter.subject ?? '', letter.thread_id === letter.id);
     } else {
       let id = this.dmChannelFor(letter.from);
       if (!id) { await this.refreshChannels(false); id = this.dmChannelFor(letter.from); } // unknown sender: directory changed?
@@ -462,10 +488,65 @@ export class MyceliumConnector {
       this.dmSlugs.set(id, handle);
       mk(id, `DM with ${handle}`, { kind: 'dm', participant: handle });
     }
-    for (const [id, g] of this.groups) mk(id, g.label, { kind: 'group', threadId: g.threadId });
+    for (const [id, g] of this.groups) mk(id, g.label, { kind: 'group', participants: g.members, threadId: g.current });
     for (const name of subscribed) mk(chanId(name), `Mycelium channel #${name}`, { kind: 'channel', channel: name });
     mk(CH_ASKS, 'Mycelium: asks awaiting my answer', { kind: 'asks' });
     return m;
+  }
+
+  /** Record that a thread belongs to a participant set; returns the set's channel id. The newest thread that has not
+   * hit the hop limit becomes the channel's current thread, so another participant's continuation is picked up. */
+  private noteGroupThread(members: string[], threadId: string, subject: string, root: boolean): string {
+    const sorted = [...new Set(members)].filter(Boolean).sort();
+    const id = groupChannelId(sorted);
+    let g = this.groups.get(id);
+    if (!g) {
+      const others = sorted.filter((h) => h !== this.me);
+      g = { members: sorted, label: `Group: ${others.join(', ')}`, threads: new Map(), current: threadId };
+      this.groups.set(id, g);
+    }
+    const t = g.threads.get(threadId);
+    if (!t) g.threads.set(threadId, { subject, root });
+    else if (root && !t.root) { t.subject = subject; t.root = true; }
+    this.threadGroup.set(threadId, id);
+    // Thread ids are ULIDs and sort by creation time: a newer open thread of the same set (for example another
+    // participant's continuation) becomes current; so does any open thread when the current one is closed.
+    if (!this.closedThreads.has(threadId) && (this.closedThreads.has(g.current) || threadId > g.current)) g.current = threadId;
+    return id;
+  }
+
+  /** The group a host's channel id refers to: a participant-set id, or a legacy per-thread id
+   * (`mycelium:group:<thread suffix>`) mapped to its set. After a restart the connector knows no groups until a
+   * letter arrives; a host thread hint is then enough to rebuild the group from the server. */
+  private async groupFor(channelId: string, hint?: string): Promise<Group | undefined> {
+    const g = this.groups.get(channelId);
+    if (g) return g;
+    const legacy = LEGACY_GROUP.exec(channelId)?.[1];
+    if (legacy) {
+      const known = [hint, ...this.threadGroup.keys()].find((t) => t && t.endsWith(legacy));
+      const id = known && this.threadGroup.get(known);
+      if (id) return this.groups.get(id);
+    }
+    if (!hint || (legacy && !hint.endsWith(legacy))) return undefined;
+    try {
+      const r = await this.client.request('GET', `/threads/${encodeURIComponent(hint)}`) as { letters: any[] };
+      const ls = r.letters.filter((x) => !x.channel);
+      const members = [...new Set([this.me, ...ls.flatMap((l) => [l.from, ...(Array.isArray(l.to) ? l.to : [])])])].filter(Boolean);
+      if (!ls.length || members.length < 3) return undefined;
+      if (!legacy && groupChannelId(members) !== channelId) return undefined;
+      const last = ls.at(-1);
+      this.lastByThread.set(hint, { letterId: last.id, threadId: hint, from: last.from, to: last.to ?? [], channel: null, kind: last.kind, at: Date.parse(last.created_at) || Date.now() });
+      return this.groups.get(this.noteGroupThread(members, hint, ls[0].subject ?? '', ls[0].id === hint));
+    } catch { return undefined; }
+  }
+
+  /** The root subject of a thread, for naming its continuation. */
+  private async rootSubject(threadId: string, known?: { subject: string; root: boolean }): Promise<string> {
+    if (known?.root) return known.subject;
+    try {
+      const r = await this.client.request('GET', `/threads/${encodeURIComponent(threadId)}`) as { letters: any[] };
+      return r.letters[0]?.subject ?? known?.subject ?? '';
+    } catch { return known?.subject ?? ''; }
   }
 
   private dmChannelFor(handle: string): string | undefined {
@@ -545,6 +626,8 @@ export class MyceliumConnector {
     const threadId = sent.thread_id ?? parent?.threadId;
     if (!threadId) return;
     this.lastByThread.set(threadId, { letterId: sent.id, threadId, from: this.me, to, channel: null, kind: 'note', at: Date.now() });
+    const others = [...new Set(to)].filter((h) => h && h !== this.me);
+    if (others.length > 1) this.noteGroupThread([this.me, ...others], threadId, sent.subject ?? '', !parent && threadId === sent.id);
   }
 
   private async publish(params: Record<string, any>): Promise<{ delivered: boolean; messageId?: string; reason?: string }> {
@@ -591,21 +674,39 @@ export class MyceliumConnector {
         return { delivered: true, messageId: sent.id };
       }
       if (channelId.startsWith(GROUP_PREFIX)) {
-        const g = this.groups.get(channelId);
-        const target = g && await this.threadTarget(g.threadId);
-        if (!target) return fail(`no thread for group channel ${channelId}`);
-        try {
-          return { delivered: true, messageId: await this.replyIn(target, text) };
-        } catch (e) {
-          if (!/hop_limit/.test((e as Error).message)) throw e;
-          // The thread hit the hop limit: carry on in a fresh thread with the same participants.
-          this.closedThreads.add(target.threadId);
-          const to = [...new Set([target.from, ...target.to])].filter((h) => h !== this.me && h !== '');
-          log(`group thread ${target.threadId} hit the hop limit; continuing in a new thread with ${to.join(', ')}`);
-          const sent = await this.client.request('POST', '/letters', { to, subject: subjectOf(text), body: text });
-          this.noteSent(sent, to);
-          return { delivered: true, messageId: sent.id };
+        const g = await this.groupFor(channelId, hintThread);
+        if (!g) return fail(`no thread for group channel ${channelId}`);
+        // The channel's current thread; a host hint wins if it is an open thread of this same set.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const threadId = hintThread && g.threads.has(hintThread) && !this.closedThreads.has(hintThread) && attempt === 0
+            ? hintThread : g.current;
+          if (this.closedThreads.has(threadId)) break;
+          const target = await this.threadTarget(threadId);
+          if (!target) return fail(`no thread for group channel ${channelId}`);
+          try {
+            return { delivered: true, messageId: await this.replyIn(target, text) };
+          } catch (e) {
+            if (!/hop_limit/.test((e as Error).message)) throw e;
+            this.closedThreads.add(threadId);
+            log(`group thread ${threadId} hit the hop limit`);
+            // Every older thread of the set is closed too (a later thread exists only because an earlier one was
+            // full, and this host may not have hit those limits itself). A newer open thread, such as another
+            // participant's continuation that already arrived, is tried next; otherwise start one below.
+            for (const t of g.threads.keys()) if (t < threadId) this.closedThreads.add(t);
+            const newer = [...g.threads.keys()].filter((t) => t > threadId && !this.closedThreads.has(t)).sort().at(-1);
+            if (!newer) break;
+            g.current = newer;
+          }
         }
+        // Every known thread of this set is closed: carry on in a fresh thread with the same participants.
+        const to = g.members.filter((h) => h !== this.me);
+        const lastId = [...g.threads.keys()].sort().at(-1);
+        const subject = continuationSubject((lastId && await this.rootSubject(lastId, g.threads.get(lastId))) || subjectOf(text));
+        log(`continuing group ${channelId} in a new thread "${subject}" with ${to.join(', ')}`);
+        const sent = await this.client.request('POST', '/letters', { to, subject, body: text });
+        this.noteSent({ ...sent, subject, thread_id: sent.thread_id ?? sent.id }, to);
+        g.current = sent.thread_id ?? sent.id;
+        return { delivered: true, messageId: sent.id };
       }
       if (channelId === CH_ASKS) {
         const target = this.openAsks.at(-1);

@@ -35,3 +35,4 @@ form#send input[name=text]{flex:1;min-width:0;font:14px ui-monospace,Menlo,Conso
  #side{width:auto;max-height:7.5rem;border-right:0;border-bottom:1px solid var(--line)}
  .m{flex-wrap:wrap;gap:.3rem}
 }
+.thread{color:var(--mut);font-size:.8em;margin:.8rem 0 .2rem;padding-top:.3rem;border-top:1px dashed var(--line)}
