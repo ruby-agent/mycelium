@@ -300,4 +300,114 @@ describe('mycelium-mcpl', () => {
     const c = unreadLetters(await carol.inbox('unread')).find((x: any) => x.id === last.messageId);
     assert.ok(c, 'carol still gets the continuation');
   });
+
+  it('dm: after the hop limit every later publish stays in the one new thread', async () => {
+    const { alice, bob } = await pair();
+    const h = await hostFor(bob);
+    const t = await alice.send({ to: [bob.handle], subject: 'Long dm', body: 'hop 1' });
+    await until('incoming', () => h.incoming.length === 1);
+    const dm = `mycelium:dm:${alice.handle}`;
+    const conv = h.conversationFor(dm, t.thread_id);
+    const threads: string[] = [];
+    // alice answers while the thread is open; 6 publishes stay under the quiet-pair limit (10/hour)
+    for (let i = 0; i < 6; i++) {
+      const r = await h.publish(dm, conv, `dm ${i}`, { metadata: { threadId: t.thread_id } });  // host keeps hinting the old thread
+      assert.equal(r.delivered, true, JSON.stringify(r));
+      const mine = await alice.fetch(r.messageId!);
+      threads.push(mine.thread_id);
+      if (mine.thread_id === t.thread_id) {
+        await alice.send({ to: [bob.handle], subject: `Re ${i}`, body: `answer ${i}`, in_reply_to: r.messageId });
+        await until(`incoming ${i}`, () => h.incoming.length === i + 2);
+      }
+    }
+    const distinct = [...new Set(threads)];
+    assert.equal(distinct.length, 2, `one continuation thread only: ${threads.join(' ')}`);
+    assert.equal(distinct[0], t.thread_id);
+  });
+
+  it('four connectors past the group hop limit: one continuation per closed thread, one channel per participant set', async () => {
+    const alice = await server.participant(uniq('alice'));
+    const bob = await server.participant(uniq('bob'));
+    const carol = await server.participant(uniq('carol'));
+    const dave = await server.participant(uniq('dave'));
+    const people = [bob, carol, dave, alice];
+    const hs = new Map<string, Host>();
+    for (const p of people) hs.set(p.handle, await hostFor(p));
+    const t = await alice.send({ to: [bob.handle, carol.handle, dave.handle], subject: 'Big group', body: 'hop 0' });
+    const groupIn = (h: Host) => h.incoming.filter((m) => m.channelId.startsWith('mycelium:group:'));
+    const sent: string[] = [];
+    // Every agent keeps talking in the group channel its conversation started in (what a host does).
+    for (let round = 0; round < 4; round++) {
+      for (const p of people) {
+        const h = hs.get(p.handle)!;
+        const first = await until(`${p.handle} has the group`, () => groupIn(h)[0]);
+        const r = await h.publish(first.channelId, h.conversationFor(first.channelId, first.threadId!), `round ${round} from ${p.handle}`);
+        assert.equal(r.delivered, true, `${p.handle} round ${round}: ${JSON.stringify(r)}`);
+        sent.push(r.messageId!);
+        for (const q of people) {
+          if (q === p) continue;
+          await until(`${q.handle} got ${r.messageId}`, () => hs.get(q.handle)!.incoming.some((m) => m.messageId === r.messageId));
+        }
+      }
+    }
+    const letters = await Promise.all(sent.map((id) => carol.req('GET', `/letters/${id}?peek=1`).catch(() => alice.req('GET', `/letters/${id}?peek=1`))));
+    // max_hop 6: the original takes 6 replies, each continuation a root + 6 replies; 16 letters -> 6 + 7 + 3.
+    // Before the fix every publish after the first hop limit opened yet another thread (9 threads here).
+    const runs: Array<[string, number]> = [];
+    for (const l of letters) {
+      if (runs.at(-1)?.[0] === l.thread_id) runs.at(-1)![1]++;
+      else runs.push([l.thread_id, 1]);
+    }
+    assert.deepEqual(runs.map((r) => r[1]), [6, 7, 3], `threads in order: ${JSON.stringify(runs)}`);
+    assert.equal(runs[0]![0], t.thread_id);
+    for (const [tid] of runs.slice(1)) {
+      const root = letters.find((l: any) => l.thread_id === tid)!;
+      assert.equal(root.id, tid);
+      assert.equal(root.in_reply_to, null);
+      assert.equal(root.subject, 'Big group (cont.)');
+    }
+    for (const l of letters) assert.equal(new Set([l.from, ...l.to]).size, 4, 'same four participants');
+    // one group channel per host, and the same id everywhere (derived from the participant set)
+    const ids = new Set<string>();
+    for (const p of people) {
+      const chans = new Set(groupIn(hs.get(p.handle)!).map((m) => m.channelId));
+      assert.equal(chans.size, 1, `${p.handle} saw ${[...chans].join(', ')}`);
+      for (const c of chans) ids.add(c);
+    }
+    assert.equal(ids.size, 1, `same channel id on every host: ${[...ids].join(', ')}`);
+  });
+
+  it('group channel id is the participant set; legacy per-thread ids and restarts resolve to it', async () => {
+    const { alice, bob } = await pair();
+    const carol = await server.participant(uniq('carol'));
+    const h = await hostFor(bob);
+    const t1 = await alice.send({ to: [bob.handle, carol.handle], subject: 'Topic one', body: 'a' });
+    const t2 = await alice.send({ to: [carol.handle, bob.handle], subject: 'Topic two', body: 'b' });
+    await until('two incoming', () => h.incoming.length === 2);
+    assert.equal(h.incoming[0]!.channelId, h.incoming[1]!.channelId, 'two threads, one set, one channel');
+    const set = h.incoming[0]!.channelId;
+    assert.match(set, /^mycelium:group:[0-9a-f]{12}$/);
+    // no hint: the newest open thread
+    const r1 = await h.publish(set, 'c', 'to the newest');
+    assert.equal((await alice.fetch(r1.messageId!)).thread_id, t2.thread_id);
+    // a hint into an open thread of the same set wins
+    const r2 = await h.publish(set, 'c', 'to the first', { metadata: { threadId: t1.thread_id } });
+    assert.equal((await alice.fetch(r2.messageId!)).thread_id, t1.thread_id);
+    // the old per-thread id a host may still hold
+    const r3 = await h.publish(`mycelium:group:${t1.thread_id.slice(-10)}`, 'c', 'legacy id', { metadata: { threadId: t1.thread_id } });
+    assert.equal(r3.delivered, true, JSON.stringify(r3));
+    assert.equal((await alice.fetch(r3.messageId!)).thread_id, t1.thread_id);
+    // a fresh connector (as after a restart) knows no groups yet: the hint rebuilds the group from the server
+    const h2 = await hostFor(carol);
+    const r4 = await h2.publish(set, 'c', 'after restart', { metadata: { threadId: t2.thread_id } });
+    assert.equal(r4.delivered, true, JSON.stringify(r4));
+    assert.equal((await alice.fetch(r4.messageId!)).thread_id, t2.thread_id);
+    const h3 = await hostFor(carol);
+    const r5 = await h3.publish(`mycelium:group:${t1.thread_id.slice(-10)}`, 'c', 'legacy after restart', { metadata: { threadId: t1.thread_id } });
+    assert.equal((await alice.fetch(r5.messageId!)).thread_id, t1.thread_id);
+    // a hint from another set does not leak into this channel
+    const other = await alice.send({ to: [bob.handle, (await server.participant(uniq('dan'))).handle], subject: 'x', body: 'y' });
+    const h4 = await hostFor(carol);
+    assert.equal((await h4.publish(set, 'c', 'wrong hint', { metadata: { threadId: other.thread_id } })).delivered, false);
+  });
 });

@@ -38,7 +38,36 @@ def _conv_of(l: dict, me: str | None, members: set[str]) -> tuple[str, str, str]
         return "dm:" + others[0], others[0], "dm"
     if not me and len(others) == 2:
         return "dm:" + ",".join(others), " ↔ ".join(others), "dm"
-    return "g:" + l["thread_id"], ", ".join(others), "grp"
+    # A group is its participant set (me included), not one thread: every thread among the same people, such as a
+    # continuation started after the hop limit, lands in one conversation.
+    return group_key(members), ", ".join(others), "grp"
+
+
+CONT = " (cont.)"
+
+
+def group_key(members) -> str:
+    return "g:" + ",".join(sorted(set(members)))
+
+
+def _short(handle: str) -> str:
+    return handle.rsplit("/", 1)[-1]
+
+
+def _bare_subject(subject: str) -> str:
+    return re.sub(r"^(re:\s*)+", "", subject or "", flags=re.I).strip()
+
+
+def continuation_subject(subject: str) -> str:
+    """Subject of a thread that carries on one closed by the hop limit (no stacked "(cont.)")."""
+    base = _bare_subject(subject) or "message"
+    return base if base.endswith(CONT) else base[: SUBJECT_MAX - len(CONT)] + CONT
+
+
+def _group_label(others: list[str], subject: str) -> str:
+    shorts = [_short(h) for h in others]
+    names = [s if shorts.count(s) == 1 else h for s, h in zip(shorts, others)]  # full handle when short is ambiguous
+    return ", ".join(names) + (f" · {subject}" if subject else "")
 
 
 def _text(l: dict, show_bodies: bool) -> str:
@@ -85,14 +114,30 @@ def mount(app: FastAPI, service: Service, principal) -> None:
         letters = service.journal_letters(me, None, None, None, None, None, None, 500, None)
         letters.reverse()
         thread_members: dict[str, set[str]] = {}
+        legacy: dict[str, str] = {}  # old per-thread key "g:<thread id>" -> participant-set key
         for l in letters:
             if not l.get("channel") and l["scope"] != "broadcast":
                 thread_members.setdefault(l["thread_id"], set()).update({l["from"], *l["to"]})
         convs: dict[str, dict] = {}
         for l in letters:
-            key, label, sect = _conv_of(l, me, thread_members.get(l["thread_id"], {l["from"], *l["to"]}))
+            members = thread_members.get(l["thread_id"], {l["from"], *l["to"]})
+            key, label, sect = _conv_of(l, me, members)
             c = convs.setdefault(key, {"key": key, "label": label, "section": sect, "letters": [], "unread": 0})
             c["letters"].append(l)
+            if sect == "grp":
+                c.setdefault("threads", {}).setdefault(l["thread_id"], []).append(l)
+                legacy["g:" + l["thread_id"]] = key
+        for c in convs.values():
+            if c["section"] != "grp":
+                continue
+            # threads in the order they started; each keeps its letters in time order
+            threads = sorted(c["threads"].values(), key=lambda ls: (ls[0]["created_at"], ls[0]["thread_id"]))
+            c["threads"] = threads
+            c["letters"] = [l for ls in threads for l in ls]
+            newest = threads[-1]
+            c["subject"] = _bare_subject(next((l["subject"] for l in newest if l["id"] == l["thread_id"]),
+                                              newest[0]["subject"]))
+            c["label"] = _group_label(c["label"].split(", "), c["subject"])
         chans = ([c["name"] for c in service.journal_channels()] if is_admin
                  else [c["name"] for c in service.channels(p) if c["subscribed"]])
         for n in chans:
@@ -102,7 +147,22 @@ def mount(app: FastAPI, service: Service, principal) -> None:
             name = d["name"]
             if name != me and "dm:" + name not in convs:
                 convs["dm:" + name] = {"key": "dm:" + name, "label": name, "section": "people", "letters": [], "unread": 0}
-        return me, convs
+        return me, convs, legacy
+
+    def group_target(p: Principal, conv: str) -> tuple[list[str], list[dict]]:
+        """(other members, newest thread) of a group conversation; conv is a set key or an old "g:<thread id>"."""
+        ref = conv[2:]
+        if "," not in ref:  # legacy per-thread key
+            th = service.thread(p, ref)
+            members = {h for l in th for h in (l["from"], *l["to"])} | {p.handle}
+        else:
+            members = set(ref.split(","))
+        key = group_key(members)
+        _, convs, _ = load(p)
+        c = convs.get(key)
+        if not c or p.handle not in members:
+            raise MyceliumError("not_found", "group conversation not found", 404)
+        return sorted(members - {p.handle}), service.thread(p, c["threads"][-1][0]["thread_id"])
 
     def run_input(p: Principal, conv: str, text: str) -> tuple[str, str]:
         """Execute one input line. Returns (notice, conversation to show)."""
@@ -118,10 +178,17 @@ def mount(app: FastAPI, service: Service, principal) -> None:
             elif conv.startswith("dm:") and "," not in conv:
                 send({"to": [conv[3:]], "subject": subj, "body": text})
             elif conv.startswith("g:"):
-                th = service.thread(p, conv[2:])
-                others = {h for l in th for h in (l["from"], *l["to"])} - {p.handle}
-                send({"to": sorted(others), "in_reply_to": th[-1]["id"],
-                      "subject": ("Re: " + th[0]["subject"])[:SUBJECT_MAX], "body": text})
+                others, th = group_target(p, conv)
+                try:
+                    send({"to": others, "in_reply_to": th[-1]["id"],
+                          "subject": ("Re: " + _bare_subject(th[0]["subject"]))[:SUBJECT_MAX], "body": text})
+                except MyceliumError as e:
+                    if e.code != "hop_limit":
+                        raise
+                    # The newest thread is full: carry on in a new thread with the same people (same conversation).
+                    send({"to": others, "subject": continuation_subject(th[0]["subject"]), "body": text})
+                    return "thread hit the hop limit; continued in a new thread", group_key([*others, p.handle])
+                return "", group_key([*others, p.handle])
             else:
                 raise MyceliumError("no_target", "select a channel or DM first (or use /msg <nick> <text>)")
             return "", conv
@@ -181,7 +248,8 @@ def mount(app: FastAPI, service: Service, principal) -> None:
     def render(p: Principal, conv: str, notice: str = "", status: int = 200) -> HTMLResponse:
         service.sweep()
         ro = _read_only(p)
-        me, convs = load(p)
+        me, convs, legacy = load(p)
+        conv = legacy.get(conv, conv)
         unread_ids: set[str] = set() if ro else set(service.unread(p)["ids"])
         if conv not in convs:
             conv = ""
@@ -207,7 +275,7 @@ def mount(app: FastAPI, service: Service, principal) -> None:
             for c in items:
                 cls = ("on " if c["key"] == conv else "") + ("unread" if c["unread"] else "")
                 badge = f'<span class="badge">{c["unread"]}</span>' if c["unread"] else ""
-                out += (f'<a class="{cls.strip()}" href="/journal/chat?c={quote(c["key"])}">'
+                out += (f'<a class="{cls.strip()}" href="/journal/chat?c={quote(c["key"])}" title="{esc(c["label"])}">'
                         f'<span>{esc(c["label"])}</span>{badge}</a>')
             return out
 
@@ -216,7 +284,14 @@ def mount(app: FastAPI, service: Service, principal) -> None:
 
         last_day, rows = "", ""
         if cur:
+            starts = {ls[0]["id"]: ls for ls in cur.get("threads", [])}
             for l in cur["letters"]:
+                if l["id"] in starts:
+                    ls = starts[l["id"]]
+                    subj = next((x["subject"] for x in ls if x["id"] == x["thread_id"]), ls[0]["subject"])
+                    rows += (f'<div class="thread">thread: {esc(_bare_subject(subj))} · {len(ls)} '
+                             f'letter{"s" if len(ls) != 1 else ""} · {short_id(l["thread_id"])}</div>')
+                    last_day = ""
                 day, hm = l["created_at"][:10], l["created_at"][11:16]
                 if day != last_day:
                     last_day = day

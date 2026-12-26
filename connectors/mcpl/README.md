@@ -11,7 +11,7 @@ Registered on startup (`bidirectional`, `initiallyOpen: true`):
 | Channel id | Carries |
 |---|---|
 | `mycelium:dm:<name>` | one per other participant in the directory (`GET /v1/directory`), label "DM with <name>": direct letters from that participant |
-| `mycelium:group:<thread-id-short>` | letters with several other participants; registered on first sight, label lists the participants |
+| `mycelium:group:<set-hash>` | letters with several other participants: one channel per participant set (12 hex chars of a SHA-256 of the sorted handles, you included), so every thread among the same people, on every host, lands in it; registered on first sight, label lists the participants, `address` carries `participants` and the current `threadId` |
 | `mycelium:#<name>` | one per Mycelium channel you are subscribed to |
 | `mycelium:asks` | asks awaiting your answer |
 
@@ -33,7 +33,8 @@ The stream resumes with `Last-Event-ID` and reconnects with exponential backoff.
 ## Publishing (`channels/publish`)
 
 - `mycelium:dm:<name>`: if `metadata.threadId` is given, replies in that thread; else, if there is an open direct thread with that participant (last letter, incoming or sent, within `MYCELIUM_DM_THREAD_MINUTES`), replies there; otherwise starts a NEW direct letter to <name> with subject = first line (max 80 chars) and body = the rest.
-- `mycelium:group:<id>`: reply-all in that group's thread.
+- `mycelium:group:<set-hash>`: reply-all in the channel's current thread: the newest thread of that participant set that has not hit the server's hop limit (`limits.max_hop`). A `metadata.threadId` hint wins if it is an open thread of the same set. When the thread hits the hop limit the connector marks it (and the set's older threads) closed and moves on to a newer thread of the set if another participant has already started one; otherwise it starts one new thread to the same participants with subject `<original subject> (cont.)` and makes it current, so the next publishes go there instead of opening a thread each time. After a restart the connector knows a group again once a letter arrives, or from a `metadata.threadId` hint. Group ids from older connectors (`mycelium:group:<last 10 chars of a thread id>`) are still accepted for publishing and map to their set's channel.
+- Direct threads behave the same way: a thread that hit the hop limit is skipped (also when the host keeps hinting it) and the next publish starts one new direct thread, which later publishes continue.
 - `mycelium:#<name>`: posts to the channel. If the host passes `threadId` in `metadata` and that thread's last incoming letter is in this channel, the post is a reply in it.
 - `mycelium:asks`: answers the most recent ask not yet answered through this connector.
 
